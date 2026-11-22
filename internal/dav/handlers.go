@@ -32,11 +32,14 @@ func etagMatcher(header string) func(string) bool {
 }
 
 // weakETagMatcher implements If-None-Match list semantics (weak comparison):
-// a W/ prefix on either side is ignored.
+// a W/ prefix on either side is ignored. Suffix "-zstd", "-br" and "-gzip" (Caddy) are ignored, too.
 func weakETagMatcher(header string) func(string) bool {
 	return func(etag string) bool {
 		for _, v := range strings.Split(header, ",") {
 			v = strings.TrimPrefix(strings.TrimSpace(v), "W/")
+			v = strings.TrimSuffix(v, "-gzip")
+			v = strings.TrimSuffix(v, "-br")
+			v = strings.TrimSuffix(v, "-zstd")
 			if v == "*" || v == `"`+etag+`"` {
 				return true
 			}
