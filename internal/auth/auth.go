@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -108,14 +107,13 @@ func (a *Authenticator) Verify(username, password string) (store.User, bool) {
 const AppPasswordPrefix = "gdp-"
 
 // NewAppPassword returns a random per-device password such as
-// "gdp-abcde-fghij-klmno-pqrst" and the hash to store for it.
+// "gdp-abcde-fghij-klmno-pqrst-uvwxy" and the hash to store for it.
 func NewAppPassword() (token, hash string, err error) {
-	b := make([]byte, 13)
-	if _, err = rand.Read(b); err != nil {
+	s, err := store.GetSecureString()
+	if err != nil {
 		return "", "", err
 	}
-	s := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))[:20]
-	token = AppPasswordPrefix + s[0:5] + "-" + s[5:10] + "-" + s[10:15] + "-" + s[15:20]
+	token = AppPasswordPrefix + s
 	return token, HashAppPassword(token), nil
 }
 

@@ -13,10 +13,6 @@ The checklist, test data and seed script are in
 [client-testing.md](client-testing.md). Fix whatever surfaces. This is the biggest open risk (scheduling and Apple
 sharing especially), and the results decide the order of everything below.
 
-## Public calendars should have a more readable URL
-
-For example by using the combination of random words. This must not reduce the security promise that an URL is not guessable.
-
 ## Data export
 
 Allow the export of data for a given user. This includes all data belonging to a user excluding where the user is appearing in an other users calendar (e.g., as an attendee). Sensitive data like password hash can be left out, but it must be mentioned that they are left out (e.g., by writing "[blinded]"). The data must be in a format that is theoretically transferrable and – at the same time – understandable to a user.

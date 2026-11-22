@@ -1,9 +1,7 @@
 package store
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 )
 
@@ -20,12 +18,11 @@ func (s *Store) PublicLink(collectionID int64) (string, error) {
 // NewPublicLink creates a public link for the collection, replacing any
 // earlier one (so the old address stops working).
 func (s *Store) NewPublicLink(collectionID int64) (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	tok, err := GetSecureString()
+	if err != nil {
 		return "", err
 	}
-	tok := hex.EncodeToString(b)
-	_, err := s.DB.Exec(`INSERT INTO public_links (collection_id, token) VALUES (?, ?)
+	_, err = s.DB.Exec(`INSERT INTO public_links (collection_id, token) VALUES (?, ?)
 		ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = CURRENT_TIMESTAMP`, collectionID, tok)
 	return tok, err
 }
