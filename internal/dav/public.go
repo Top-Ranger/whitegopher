@@ -17,7 +17,7 @@ import (
 // textEscaper escapes an iCalendar TEXT value (RFC 5545 3.3.11).
 var textEscaper = strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`, "\r\n", `\n`, "\n", `\n`)
 
-var publicRE = regexp.MustCompile(`^([0-9a-f]{32})(\.ics|\.vcf)?$`)
+var publicRE = regexp.MustCompile(`^(([0-9a-z]{5}\-){4}[0-9a-z]{5})(\.ics|\.vcf)?$`)
 
 // servePublic serves a collection by its public link (/public/<token>[.ics|.vcf]):
 // a calendar as one iCalendar feed to subscribe to, an address book as one
