@@ -191,14 +191,19 @@ func overlaps(c *ical.Component, rs, re time.Time) bool {
 		if rs.IsZero() {
 			lo = s.Add(-time.Second)
 		}
-		for _, t := range set.Between(lo, re, true) {
+		ts, ok := index.BetweenCapped(set.Iterator(), lo, re, true, index.MaxRecurrenceInstances)
+		if !ok {
+			return true // too many instances to check; err on the side of inclusion
+		}
+		for _, t := range ts {
 			if overlapsSpan(t, t.Add(d), rs, re) {
 				return true
 			}
 		}
 		return false
 	case !rs.IsZero():
-		return !set.After(lo, true).IsZero()
+		t, ok := index.AfterCapped(set.Iterator(), lo, true, index.MaxRecurrenceInstances)
+		return ok && !t.IsZero()
 	}
 	return true
 }

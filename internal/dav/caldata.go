@@ -193,7 +193,11 @@ func expandCalendar(cal *ical.Calendar, sp timeSpan) bool {
 		if err != nil || set == nil {
 			return false
 		}
-		starts = set.Between(sp.start.Add(-d), sp.end, true)
+		var complete bool
+		starts, complete = index.BetweenCapped(set.Iterator(), sp.start.Add(-d), sp.end, true, index.MaxRecurrenceInstances)
+		if !complete {
+			return false // too many instances to expand; leave the object as is
+		}
 	} else {
 		starts = append(starts, start)
 		for _, p := range master.Props.Values(ical.PropRecurrenceDates) {

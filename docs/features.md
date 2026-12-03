@@ -209,8 +209,10 @@ towards the sharee's availability.
   subscribe to, `/public/<token>.vcf` an address book as one vCard file. The
   128-bit random token is the only credential; it can be replaced (the old
   address stops working) or turned off. The feed contains everything in the
-  collection, attendees and notes included. Wrong tokens are rate limited per
-  client address. The rendered feed is cached in the database on access and
+  collection, attendees and notes included — the organizer's "hide attendees"
+  setting applies only to scheduling messages, not to public links, so a
+  public calendar feed discloses every attendee's address. Wrong tokens are
+  rate limited per client address. The rendered feed is cached in the database on access and
   invalidated by any change to the collection (name, color, objects); the
   cache is dropped when the link is turned off and is bounded in size with
   least-recently-used eviction.

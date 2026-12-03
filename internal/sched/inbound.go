@@ -170,16 +170,27 @@ func senderAddress(h mail.Header) (string, error) {
 }
 
 // authenticated checks the topmost Authentication-Results header, which is
-// the one added by our own mail server (earlier ones can be forged).
+// the one added by our own mail server (earlier ones can be forged). Each
+// clause after the authserv-id holds whitespace-separated method=result
+// tokens; a method passes only on an exact "pass" result, so substrings of
+// other tokens (e.g. "spf=passfail") do not count.
 func authenticated(h mail.Header) bool {
 	v := h.Get("Authentication-Results")
 	if v == "" {
 		return false
 	}
-	v = strings.ToLower(v)
-	for _, ok := range []string{"dmarc=pass", "dkim=pass", "spf=pass"} {
-		if strings.Contains(v, ok) {
-			return true
+	for _, clause := range strings.Split(v, ";") {
+		for _, field := range strings.Fields(clause) {
+			method, result, ok := strings.Cut(field, "=")
+			if !ok {
+				continue
+			}
+			switch strings.ToLower(method) {
+			case "dkim", "spf", "dmarc":
+				if strings.EqualFold(result, "pass") {
+					return true
+				}
+			}
 		}
 	}
 	return false

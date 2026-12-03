@@ -207,11 +207,18 @@ retried.
 
 Email can be forged, so White Gopher acts on a message only if all of these
 hold: the calendar's `ORGANIZER`/`ATTENDEE` is the message's `From`, the topmost
-`Authentication-Results` header (added by **your** mail server, e.g. via
-OpenDKIM/OpenDMARC/Rspamd) shows `dkim=pass`, `spf=pass` or `dmarc=pass`, and
-the message would not overwrite an event the user organizes. Leave
-`scheduling.imip_require_auth` on unless your mail path is fully trusted
-(`-no-auth-check` skips the check for a single run, e.g. when testing).
+`Authentication-Results` header shows an exact `dkim=pass`, `spf=pass` or
+`dmarc=pass` result token, and the message would not overwrite an event the
+user organizes. Leave `scheduling.imip_require_auth` on unless your mail path is
+fully trusted (`-no-auth-check` skips the check for a single run, e.g. when
+testing).
+
+The topmost `Authentication-Results` header is trusted because receiving mail
+servers prepend their own, so an attacker-supplied copy ends up below it; keep
+it that way by having **your** mail server always add an `Authentication-Results`
+header (e.g. via OpenDKIM/OpenDMARC/Rspamd), and make sure `imip-receive` is
+only reachable from that mail server (a pipe/alias running as the
+`whitegopher` user), never directly from the network.
 
 Users need their **email address** set in their account: that is how a message
 is matched to them.
@@ -268,7 +275,13 @@ proxy's access log.
   firewall.
 - Public links (`/public/<token>`) are readable by anyone who has the address.
   Treat them like a password; replace or turn off a link in the collection's
-  page if it leaks.
+  page if it leaks. A public feed exposes the **whole** collection, including
+  attendee email addresses; "hide attendees" only affects scheduling messages.
+- `metrics.listen`, when set, serves unauthenticated `/metrics`; bind it to
+  loopback or a private address only.
+- Create the database with `CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` (as in
+  the quick start): usernames, slugs and URIs are compared case-sensitively,
+  and the server also forces this collation on its connections.
 - Anyone with an account can query any user's free-busy times (no details)
   unless that user hides it (Account → Privacy). Do not create accounts for
   people you do not want to see that.
