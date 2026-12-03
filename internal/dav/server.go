@@ -28,6 +28,10 @@ type Server struct {
 	once  sync.Once
 	// publicLimiter slows guessing of public-link tokens, per client address.
 	publicLimiter *netx.Limiter
+	// publicGenMu guards publicGen, one mutex per collection serializing
+	// regeneration of its cached public feed.
+	publicGenMu sync.Mutex
+	publicGen   map[int64]*sync.Mutex
 	// Sharing manages share invitations; if nil, shares are accepted at once.
 	Sharing *sharing.Service
 	// MaxBody caps a request body; 0 means 10 MiB.
