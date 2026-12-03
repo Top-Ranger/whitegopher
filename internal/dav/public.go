@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/emersion/go-ical"
 
@@ -65,16 +66,46 @@ func (s *Server) servePublic(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	objs, err := s.Store.QueryObjects(c.ID, "", nil, nil)
+	key := store.PublicCacheKey(c.Slug, c.DisplayName, c.Color, seq)
+	out, err := s.publicFeed(c, key)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	s.writePublicFeed(w, r, c, isCal, out)
+}
+
+// publicFeed returns the rendered public feed of c, served from the cache
+// when possible. Concurrent requests for the same collection regenerate the
+// feed at most once.
+func (s *Server) publicFeed(c store.Collection, key string) ([]byte, error) {
+	if out, err := s.Store.CachedPublicFeed(c.ID, key); err == nil {
+		return out, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	mu := s.lockPublicGen(c.ID)
+	mu.Lock()
+	defer func() {
+		mu.Unlock()
+		s.publicGenMu.Lock()
+		delete(s.publicGen, c.ID)
+		s.publicGenMu.Unlock()
+	}()
+
+	// Another request may have regenerated the feed while we waited.
+	if out, err := s.Store.CachedPublicFeed(c.ID, key); err == nil {
+		return out, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	objs, err := s.Store.QueryObjects(c.ID, "", nil, nil)
+	if err != nil {
+		return nil, err
+	}
 	var out []byte
-	if isCal {
+	if c.Kind == store.KindCalendar {
 		out = publicCalendar(c, objs)
-		h.Set("Content-Type", "text/calendar; charset=utf-8")
-		h.Set("Content-Disposition", `inline; filename="`+c.Slug+`.ics"`)
 	} else {
 		var b bytes.Buffer
 		for _, o := range objs {
@@ -82,12 +113,41 @@ func (s *Server) servePublic(w http.ResponseWriter, r *http.Request) {
 			b.WriteString("\r\n")
 		}
 		out = b.Bytes()
+	}
+	// Best effort: a caching failure must not fail the request.
+	s.Store.StorePublicFeed(c.ID, key, out)
+	return out, nil
+}
+
+// writePublicFeed sends a rendered feed with its content headers.
+func (s *Server) writePublicFeed(w http.ResponseWriter, r *http.Request, c store.Collection, isCal bool, out []byte) {
+	h := w.Header()
+	if isCal {
+		h.Set("Content-Type", "text/calendar; charset=utf-8")
+		h.Set("Content-Disposition", `inline; filename="`+c.Slug+`.ics"`)
+	} else {
 		h.Set("Content-Type", "text/vcard; charset=utf-8")
 		h.Set("Content-Disposition", `inline; filename="`+c.Slug+`.vcf"`)
 	}
 	if r.Method != http.MethodHead {
 		w.Write(out)
 	}
+}
+
+// lockPublicGen returns the mutex serializing regeneration of one
+// collection's public feed.
+func (s *Server) lockPublicGen(collectionID int64) *sync.Mutex {
+	s.publicGenMu.Lock()
+	defer s.publicGenMu.Unlock()
+	if s.publicGen == nil {
+		s.publicGen = map[int64]*sync.Mutex{}
+	}
+	mu, ok := s.publicGen[collectionID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.publicGen[collectionID] = mu
+	}
+	return mu
 }
 
 // publicCalendar merges a calendar's objects into one VCALENDAR: every

@@ -101,3 +101,68 @@ func TestPublicLinks(t *testing.T) {
 		t.Fatal("token guessing is not rate limited")
 	}
 }
+
+func TestPublicFeedCache(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a := e.alice
+	ev := func(uid, summary string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260310T100000Z\r\nDTEND:20260310T110000Z\r\nSUMMARY:" +
+			summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	st, body, _ := a.req("PUT", "/dav/calendars/alice/main/one.ics", ev("one", "one"))
+	expect(t, st, 201, body)
+	alice, _ := e.st.UserByName("alice")
+	cal, _ := e.st.GetCollection(alice.ID, "calendar", "main")
+	tok, err := e.st.NewPublicLink(cal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anon := who{t, e.url, "", ""}
+	cacheRows := func() int {
+		t.Helper()
+		var n int
+		if err := e.st.DB.QueryRow(`SELECT count(*) FROM public_cache WHERE collection_id = ?`, cal.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	st, feed, _ := anon.req("GET", "/public/"+tok+".ics", "")
+	expect(t, st, 200, feed)
+	has(t, unfold(feed), "SUMMARY:one")
+	if cacheRows() != 1 {
+		t.Fatal("feed was not cached on access")
+	}
+
+	// A direct data change that does not bump the sync sequence still serves
+	// the cached rendering.
+	if _, err := e.st.DB.Exec(`UPDATE objects SET data = ? WHERE collection_id = ? AND uri = 'one.ics'`,
+		[]byte(ev("one", "changed")), cal.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, feed, _ = anon.req("GET", "/public/"+tok+".ics", "")
+	expect(t, st, 200, feed)
+	has(t, unfold(feed), "SUMMARY:one")
+	if strings.Contains(feed, "SUMMARY:changed") {
+		t.Fatal("stale cache key: feed regenerated without a sync-sequence change")
+	}
+
+	// A real change bumps the sequence, invalidates the cache and is served.
+	st, body, _ = a.req("PUT", "/dav/calendars/alice/main/two.ics", ev("two", "two"))
+	expect(t, st, 201, body)
+	st, feed, _ = anon.req("GET", "/public/"+tok+".ics", "")
+	expect(t, st, 200, feed)
+	has(t, unfold(feed), "SUMMARY:one", "SUMMARY:two")
+	if cacheRows() != 1 {
+		t.Fatal("cache did not replace the outdated rendering")
+	}
+
+	// Turning the link off drops the cached copy.
+	if err := e.st.DeletePublicLink(cal.ID); err != nil {
+		t.Fatal(err)
+	}
+	if cacheRows() != 0 {
+		t.Fatal("cache survived DeletePublicLink")
+	}
+}

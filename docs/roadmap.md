@@ -21,12 +21,6 @@ The goal is to make GDPR requests more easy.
 
 The data must be exportable by calling the binary on the cmd (e.g., ```./whitegopher export [user]```). If feasible, this should also be doable by the user themselves in the admin UI.
 
-## Cache public calendars
-
-On access, cache a generated public calendar file in the database (if not already cached). Any change to the calendar will invalidate the cache.
-
-If the cache is not accessed a lot (e.g., cache is discarded with less than 3 Downloads 5 times in a row) temporarily disable caching for that calendar since it is not worth it (e.g., for a month).
-
 ##  Also open
 
 - Verify on MySQL 8 (development and the test suite use MariaDB).

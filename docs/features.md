@@ -210,7 +210,10 @@ towards the sharee's availability.
   128-bit random token is the only credential; it can be replaced (the old
   address stops working) or turned off. The feed contains everything in the
   collection, attendees and notes included. Wrong tokens are rate limited per
-  client address.
+  client address. The rendered feed is cached in the database on access and
+  invalidated by any change to the collection (name, color, objects); the
+  cache is dropped when the link is turned off and is bounded in size with
+  least-recently-used eviction.
 
 Limits: the sharing protocols follow the CalendarServer and WebDAV-sharing
 documents but are **untested with real clients**; no per-object permissions, public links are

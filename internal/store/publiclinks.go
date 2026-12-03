@@ -28,10 +28,12 @@ func (s *Store) NewPublicLink(collectionID int64) (string, error) {
 	return tok, err
 }
 
-// DeletePublicLink removes the collection's public link.
+// DeletePublicLink removes the collection's public link and its cached feed.
 func (s *Store) DeletePublicLink(collectionID int64) error {
-	_, err := s.DB.Exec(`DELETE FROM public_links WHERE collection_id = ?`, collectionID)
-	return err
+	if _, err := s.DB.Exec(`DELETE FROM public_links WHERE collection_id = ?`, collectionID); err != nil {
+		return err
+	}
+	return s.DeletePublicCache(collectionID)
 }
 
 // PublicLinkInfo describes one collection's public link.

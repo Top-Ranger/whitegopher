@@ -207,6 +207,12 @@ in `blinded` so the omission is explicit.
 - **Secrets are blinded.** Password hashes, the legacy digest, the TOTP
   secret, recovery-code hashes, session tokens, app-password token hashes and
   public-link tokens are replaced by `"[blinded]"` and listed in `blinded`.
+- **Cached public feeds are not included.** The server caches a rendered copy
+  of each public link's feed (`/public/<token>.ics|.vcf`) to serve it fast.
+  That cache is derived data: a re-serialization of objects that are already
+  in this export, so it carries no additional personal data and is left out.
+  It is also deleted when the public link is turned off or the collection is
+  deleted.
 - **Container.** The tree is packed into a single ZIP file
   (`<user>-export.zip` by default, `-o FILE`, or stdout with `-o -`). The same
   ZIP is offered for download in the admin UI at Account → Data export
