@@ -57,7 +57,8 @@ sharing:
 
 scheduling:
   inbox_retention_days: 90   # delete scheduling-inbox items older than this; 0 keeps them
-  imip_require_auth: true    # imip-receive only trusts mail the receiving MTA authenticated
+  imip_require_auth: true    # imip-receive only trusts mail whose topmost Authentication-Results
+                             # header (added by your receiving MTA) shows an exact dkim/spf/dmarc=pass
   hide_attendees: false      # default: invitees see only the organizer and themselves (organizers can override)
   force_hide_attendees: false  # apply that to every organizer, whatever they chose
 
@@ -90,10 +91,11 @@ smtp:                    # optional iMIP email for attendees without an account
   cookie flag. If your
   proxy is on another host, add its address; if it is missing, all users appear
   to come from the proxy and share one rate limit.
-- **`admin.base_url`** is only used to build the link in password-reset emails
-  (the `Host` header is never trusted for that). Password reset by email is on
+- **`admin.base_url`** is only used to build links (password-reset emails; the
+  `Host` header is never trusted for those). Password reset by email is on
   when both `smtp` and `admin.base_url` are set; users need an email address on
-  their account.
+  their account. Invite links also use `admin.base_url` when set, so set it to
+  the public address whenever the server runs behind a proxy.
 - **`admin.invites`** controls invite links, which let one person register
   their own (non-admin) account. `admin` (default): only administrators can
   create them; `everyone`: any user can; `off`: the feature and its

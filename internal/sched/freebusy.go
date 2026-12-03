@@ -85,14 +85,21 @@ func busyInstances(comps []*ical.Component, rs, re time.Time, isMe func(string) 
 	}
 	d := e.Sub(s)
 	starts := []time.Time{s}
+	capped := false
 	if set, err := master.RecurrenceSet(time.UTC); err == nil && set != nil {
-		starts = set.Between(rs.Add(-d), re, true)
+		var complete bool
+		starts, complete = index.BetweenCapped(set.Iterator(), rs.Add(-d), re, true, index.MaxRecurrenceInstances)
+		capped = !complete
 	} else if master.Props.Get(ical.PropRecurrenceDates) != nil {
 		for _, p := range master.Props.Values(ical.PropRecurrenceDates) {
 			if t, err := p.DateTime(time.UTC); err == nil {
 				starts = append(starts, t)
 			}
 		}
+	}
+	if capped {
+		out = append(out, Period{rs, re, tent})
+		return out
 	}
 	for _, t := range starts {
 		replaced := false
