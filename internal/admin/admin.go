@@ -186,6 +186,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /admin/shared/{id}", s.authed(s.updateMount))
 	mux.HandleFunc("POST /admin/shared/{id}/leave", s.authed(s.leaveMount))
 	mux.HandleFunc("GET /admin/account", s.authed(s.accountForm))
+	mux.HandleFunc("GET /admin/account/export", s.authed(s.exportData))
 	mux.HandleFunc("POST /admin/account/password", s.authed(s.changeOwnPassword))
 	mux.HandleFunc("POST /admin/account/default-calendar", s.authed(s.setDefaultCalendar))
 	mux.HandleFunc("POST /admin/account/privacy", s.authed(s.setPrivacy))

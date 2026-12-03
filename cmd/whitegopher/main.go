@@ -28,7 +28,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("whitegopher", flag.ContinueOnError)
 	cfgPath := fs.String("config", "config.yaml", "path to config file")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: whitegopher [-config file] <serve|version|imip-receive|useradd [-admin] [-email ADDRESS] NAME|import [-dry-run] DIR>")
+		fmt.Fprintln(os.Stderr, "usage: whitegopher [-config file] <serve|version|imip-receive|useradd [-admin] [-email ADDRESS] NAME|import [-dry-run] DIR|export [-o FILE] USER>")
 	}
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -61,6 +61,8 @@ func run(args []string) error {
 		return server.Run(cfg, st, buildinfo.Version(version))
 	case "import":
 		return importTree(st, fs.Args()[1:])
+	case "export":
+		return exportUser(st, fs.Args()[1:])
 	case "useradd":
 		return useradd(cfg, st, fs.Args()[1:])
 	case "imip-receive":

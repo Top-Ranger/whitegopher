@@ -164,7 +164,7 @@ something to sync. The client-testing status is stated in
 ## 8. Importing from another server
 
 White Gopher imports a directory tree in the documented
-[import format](import-format.md). Write (or find) a converter that produces
+[data format](data-format.md). Write (or find) a converter that produces
 that tree from your old server, then:
 
 1. Install White Gopher as above. If the tree carries legacy password hashes

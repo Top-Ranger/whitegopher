@@ -14,7 +14,8 @@ whitegopher [-config FILE] <command>
 | `imip-receive [-no-auth-check] [FILE]` | process one iMIP email (replies and invitations) from FILE or stdin |
 | `version` (or `-version`) | print the version and exit; needs no config or database |
 | `useradd [-admin] [-email ADDRESS] NAME` | create a user; prompts for the password (hidden, twice), or reads one line from stdin when piped; at least 8 characters |
-| `import [-dry-run] DIR` | import a tree in the [import format](import-format.md) |
+| `import [-dry-run] DIR` | import a tree in the [data format](data-format.md) |
+| `export USER [-o FILE]` | export the user's data as a ZIP (`<user>-export.zip` by default, `-o -` for stdout) in the [data format](data-format.md) |
 
 ## File options
 
@@ -75,7 +76,7 @@ smtp:                    # optional iMIP email for attendees without an account
 ### Things worth knowing
 
 - **`realm`** is the HTTP Basic realm. Imported legacy password hashes
-  (`md5(user:realm:password)`, see [import-format.md](import-format.md)) only
+  (`md5(user:realm:password)`, see [data-format.md](data-format.md)) only
   work while it equals the realm they were made with, until each imported user
   has signed in once. Otherwise it can be changed freely.
 - **`db.dsn`** must name an existing database; White Gopher creates and migrates

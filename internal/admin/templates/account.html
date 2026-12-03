@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>Account</h1>
-<nav class="subnav" aria-label="On this page"><a href="#two-factor">Two-factor</a> <a href="#app-passwords">App passwords</a> <a href="#privacy">Privacy</a> <a href="#password">Password</a></nav>
+<nav class="subnav" aria-label="On this page"><a href="#two-factor">Two-factor</a> <a href="#app-passwords">App passwords</a> <a href="#privacy">Privacy</a> <a href="#password">Password</a> <a href="#export">Data export</a></nav>
 <section>
   <p>Signed in as <strong>{{.User.Username}}</strong>{{if .User.IsAdmin}} <span class="tag">administrator</span>{{end}}.</p>
   <p>Server address for your devices: <code class="copy">{{.DAVURL}}</code></p>
@@ -110,6 +110,11 @@
     <p class="muted">Others can still invite you; they just cannot see when you are busy.</p>
     <div><button type="submit">Save</button></div>
   </form>
+</section>
+<section id="export">
+  <h2>Data export</h2>
+  <p class="muted">Download all data belonging to your account (calendars, address books, settings, shares, app passwords) as a ZIP file, e.g. for a GDPR request. Secrets such as passwords are never included.</p>
+  <p><a class="btn secondary" href="/admin/account/export">Download my data (ZIP)</a></p>
 </section>
 <section id="password">
   <h2>Change password</h2>

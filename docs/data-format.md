@@ -1,0 +1,240 @@
+# Data format: import and export
+
+Version 1 · read by `whitegopher import DIR`, produced by `whitegopher export USER`
+
+One plain directory tree serves both directions. The **import** format is
+independent of any source server: to migrate from another CalDAV/CardDAV
+server (or from files on disk), write a small converter that produces this
+tree, then run the importer on it. White Gopher itself ships no converters;
+ready-made ones live in
+[whitegopher-contrib](https://github.com/Top-Ranger/whitegopher-contrib).
+
+The **export** format is the same tree inside a ZIP file, plus one metadata
+file per user (`export.json`). It contains all data belonging to a user for
+GDPR requests; secrets are blinded (see [Export metadata](#export-metadata)).
+Because the export uses this same tree, it is theoretically transferable: the
+ZIP can be unzipped and re-imported (the importer ignores `export.json`).
+
+## Quick start
+
+```sh
+whitegopher import -dry-run ./tree   # validate, print counts and warnings, write nothing
+whitegopher import ./tree            # import
+
+whitegopher export alice             # write alice-export.zip
+whitegopher export alice -o out.zip  # write to a given file
+whitegopher export alice -o -        # write the ZIP to stdout
+```
+
+An import run prints one line of counts and any warnings on stderr. Exit
+status is non-zero on a fatal error (malformed manifest or JSON, database
+failure). An export run prints one line of counts on stderr and fails on an
+unknown user or database error.
+
+## Layout
+
+```
+whitegopher-import.json                          manifest (required)
+users/
+  <user>/
+    user.json                                    optional on import; written on export
+    export.json                                  export only, ignored on import
+    calendars/
+      <slug>/
+        collection.json                          optional
+        objects/
+          <uri>                                  one iCalendar file per object
+    addressbooks/
+      <slug>/
+        collection.json                          optional
+        objects/
+          <uri>                                  one vCard file per object
+```
+
+Every `<user>`, `<slug>` and `<uri>` is a single path segment holding the
+**percent-encoded** name (RFC 3986). The importer decodes it, so `a b.ics` is
+stored as `a%20b.ics`; a literal `%` must be written `%25`. Names containing
+`/` or NUL cannot be represented. Missing directories and files are treated
+as empty. Anything else in the tree is ignored.
+
+## Manifest: `whitegopher-import.json`
+
+```json
+{"format": "whitegopher-import", "version": 1, "generator": "my-converter 0.3"}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `format` | yes | Must be `"whitegopher-import"`. |
+| `version` | yes | Must be `1`. A different number is refused. |
+| `generator` | no | Free text naming the converter; not interpreted. Exports write `"whitegopher export"`. |
+
+## `user.json`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `display_name` | string | Shown in the admin UI and used for scheduling. |
+| `email` | string | Calendar-user address; stored lower-case. Needed for scheduling. |
+| `digest_ha1` | string | Optional legacy password hash, `md5(user:realm:password)` as lower-case hex. It verifies the user's old password once, only if the server's `realm` equals the realm the hash was made with; the first successful login replaces it with argon2id. Omit it and set passwords in the admin UI instead. Exports never write it. |
+
+The username is the directory name. Users are never made administrators by
+an import. An existing user with that name is reused and **not** modified
+(its `user.json` is ignored), so re-running never overwrites passwords.
+
+## `collection.json`
+
+All fields are optional.
+
+| Field | Type | Applies to | Meaning |
+|---|---|---|---|
+| `display_name` | string | both | Name shown to clients. |
+| `description` | string | both | Description. |
+| `color` | string | calendars | e.g. `"#00ff00"`. |
+| `sort_order` | integer | both | Clients sort ascending. Default 0. |
+| `components` | string | calendars | Comma-separated component types the calendar accepts, e.g. `"VEVENT,VTODO"`. Default `"VEVENT,VTODO"`. |
+| `timezone` | string | calendars | A `VTIMEZONE` component as text, the calendar's default time zone. |
+| `transparent` | boolean | calendars | Leave the calendar out of free-busy. |
+| `etags` | object | both | Map from object URI (decoded) to the ETag the source server served, so clients need not re-download unchanged objects. Surrounding quotes are stripped. Objects not listed get a content-derived ETag. Export-only in practice. |
+
+Fields that do not apply to the collection kind are ignored. Existing
+collections (same user, kind and slug) are reused and **not** modified.
+
+The slug must match `[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}` and must not be
+`inbox`, `outbox` or the notification collection's name; collections with an
+invalid or reserved slug are skipped with a warning. Rename them in the
+converter.
+
+## Objects
+
+Each file in `objects/` is the complete body of one object, as a client would
+`PUT` it:
+
+- calendars: an iCalendar (RFC 5545) `VCALENDAR` with one UID, containing
+  the event/task and any recurrence overrides;
+- address books: a single vCard (RFC 6350 / RFC 2426 v3.0).
+
+Requirements and behavior:
+
+- **UTF-8 only.** A file that is not valid UTF-8 is skipped with a warning.
+  Converters must transcode legacy charsets and decode non-standard encodings
+  (e.g. quoted-printable vCard 2.1) themselves.
+- The importer stores bytes verbatim; it does not rewrite line endings.
+  Exports write the stored bytes verbatim too.
+- Files that fail iCalendar/vCard validation are still imported, without
+  index data (no time-range or UID search), and a warning is printed. Fix them
+  in the converter where possible.
+- The object URI is the decoded file name (1–255 bytes, no `/`, not `.` or
+  `..`). Keep source URIs if you want existing client configurations to keep
+  working.
+- Several objects may share a UID.
+
+## Export metadata: `users/<user>/export.json`
+
+Written only by `whitegopher export`, ignored by the importer. It carries the
+account data the tree format does not cover. Secrets are never written; the
+corresponding fields hold the literal string `"[blinded]"` and are also listed
+in `blinded` so the omission is explicit.
+
+```json
+{
+  "format": "whitegopher-export",
+  "version": 1,
+  "exported_at": "2025-01-01T12:00:00Z",
+  "user": {
+    "username": "alice",
+    "display_name": "Alice",
+    "email": "alice@example.com",
+    "is_admin": false,
+    "default_calendar": "work",
+    "quota_bytes": null,
+    "hide_freebusy": false,
+    "notify_invites": true,
+    "hide_attendees": null,
+    "totp_enabled": true,
+    "password_hash": "[blinded]",
+    "digest_ha1": "[blinded]",
+    "totp_secret": "[blinded]"
+  },
+  "shares_granted": [
+    {"kind": "calendar", "slug": "work", "sharee": "bob", "access": "readwrite", "state": "accepted"}
+  ],
+  "shares_received": [
+    {"kind": "calendar", "owner": "carol", "slug": "shared", "access": "read",
+     "display_name": "Carol's calendar", "color": "#00ff00", "sort_order": 0,
+     "transparent": false, "state": "accepted"}
+  ],
+  "app_passwords": [
+    {"name": "phone", "created_at": "2025-01-01T12:00:00Z", "last_used_at": "2025-01-02T12:00:00Z", "token_hash": "[blinded]"}
+  ],
+  "public_links": [
+    {"kind": "calendar", "slug": "work", "created_at": "2025-01-01T12:00:00Z", "token": "[blinded]"}
+  ],
+  "blinded": ["password_hash", "digest_ha1", "totp_secret", "recovery_code_hashes", "session_tokens", "app_password_token_hashes", "public_link_tokens"]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `user` | The account row and settings. `quota_bytes`/`hide_attendees` are `null` when unset. Credentials (`password_hash`, `digest_ha1`, `totp_secret`) are always `"[blinded]"`. |
+| `shares_granted` | Collections the user shared with others, with the sharee's username, access level and state. Shares are personal data and therefore part of a GDPR export. |
+| `shares_received` | Collections others shared with the user (the user's mount), with the owner's username and the user's own display settings for the mount. The shared objects themselves are **not** included: they belong to the other user. |
+| `app_passwords` | Device credential names and timestamps; `token_hash` is `"[blinded]"`. |
+| `public_links` | Public links the user created, per collection; `token` is `"[blinded]"` (it is a bearer credential). |
+| `blinded` | Names of every secret category left out of the export. |
+
+## Behavior of the importer
+
+- **Idempotent.** Existing users and collections are reused; objects are
+  overwritten by URI. Repeat runs are safe.
+- **Not atomic.** An error stops the run; objects imported so far remain.
+  Re-run after fixing the cause.
+- **`-dry-run`** parses and validates everything (including the iCalendar and
+  vCard checks) and writes nothing. Counts are of what a real first run
+  would create; in a dry run every user directory counts as a user.
+- Sync tokens are not part of the format; clients do one full resync after a
+  migration.
+- Sharing, scheduling inboxes, app passwords and two-factor settings are not
+  part of version 1. `export.json` is ignored.
+
+## Behavior of the export
+
+- **Scope.** The export contains all data belonging to the user: their
+  account row and settings, their own calendars and address books with all
+  objects, shares they granted and received, app passwords and public links.
+  It excludes data where the user merely appears in another user's calendar
+  (e.g. as an attendee of an event): those objects belong to the other user
+  and are not part of this export.
+- **Secrets are blinded.** Password hashes, the legacy digest, the TOTP
+  secret, recovery-code hashes, session tokens, app-password token hashes and
+  public-link tokens are replaced by `"[blinded]"` and listed in `blinded`.
+- **Container.** The tree is packed into a single ZIP file
+  (`<user>-export.zip` by default, `-o FILE`, or stdout with `-o -`). The same
+  ZIP is offered for download in the admin UI at Account → Data export
+  (`GET /admin/account/export`). Unzip it to inspect or re-import the tree.
+- **Transferable.** Apart from `export.json`, an export is a valid version 1
+  import tree: unzip and run `whitegopher import -dry-run` on it to verify.
+  Passwords, sharing, app passwords and two-factor settings do not carry
+  over; set them again after re-importing.
+
+## Writing a converter
+
+1. Create the root directory and `whitegopher-import.json`.
+2. For each user, create `users/<name>/user.json`.
+3. For each collection, write `collection.json` and one file per object under
+   `objects/`, percent-encoding names.
+4. Run `import -dry-run`, fix warnings, then import for real.
+
+Minimal complete example:
+
+```
+tree/whitegopher-import.json
+tree/users/alice/user.json
+tree/users/alice/calendars/work/collection.json
+tree/users/alice/calendars/work/objects/standup.ics
+tree/users/alice/addressbooks/main/objects/bob.vcf
+```
+
+A converter should be a standalone program or script, in any language, that
+reads the source system and writes this tree; it needs no White Gopher code.
+Changes to the format bump `version`; version 1 files remain readable by
+later releases.

@@ -35,7 +35,7 @@ migrating from other servers (converters: [whitegopher-contrib](https://github.c
 | [docs/deployment.md](docs/deployment.md) | install, systemd, TLS proxy, clients, migration, backups, security, troubleshooting |
 | [docs/configuration.md](docs/configuration.md) | every config option, CLI command, environment variable and endpoint |
 | [docs/features.md](docs/features.md) | what works, and the known limits of each area |
-| [docs/import-format.md](docs/import-format.md) | the import format, for writing converters from other servers |
+| [docs/data-format.md](docs/data-format.md) | the import/export data format, for writing converters from other servers and for GDPR exports |
 | [docs/client-testing.md](docs/client-testing.md) | checklist and test data for trying DAVx5, iOS/macOS and Thunderbird |
 | [docs/roadmap.md](docs/roadmap.md) | what comes next |
 | [deploy/](deploy) | systemd unit, example config and env file, Caddy and nginx configs |
@@ -56,7 +56,7 @@ For a real installation follow [docs/deployment.md](docs/deployment.md).
 ## Development
 
 ```
-cmd/whitegopher/        CLI: serve, useradd, import
+cmd/whitegopher/        CLI: serve, useradd, import, export
 internal/server/        HTTP wiring, listeners, graceful shutdown
 internal/buildinfo/     binary version string
 internal/config/        YAML config and environment overrides
