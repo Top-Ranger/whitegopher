@@ -1,4 +1,4 @@
-// Package importer loads a White Gopher import tree (see docs/import-format.md)
+// Package importer loads a White Gopher import tree (see docs/data-format.md)
 // into a store. The format is source-neutral: converters for other servers
 // write the tree, this package reads it.
 package importer

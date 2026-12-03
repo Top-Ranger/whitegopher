@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // PublicLink returns the token of the collection's public link, or ErrNotFound.
@@ -31,6 +32,38 @@ func (s *Store) NewPublicLink(collectionID int64) (string, error) {
 func (s *Store) DeletePublicLink(collectionID int64) error {
 	_, err := s.DB.Exec(`DELETE FROM public_links WHERE collection_id = ?`, collectionID)
 	return err
+}
+
+// PublicLinkInfo describes one collection's public link.
+type PublicLinkInfo struct {
+	CollectionID int64
+	Kind         string
+	Slug         string
+	Token        string
+	CreatedAt    time.Time
+}
+
+// ListPublicLinks returns the public links of all collections owned by
+// ownerID, ordered by collection id.
+func (s *Store) ListPublicLinks(ownerID int64) ([]PublicLinkInfo, error) {
+	rows, err := s.DB.Query(`SELECT p.collection_id, c.kind, c.slug, p.token, UNIX_TIMESTAMP(p.created_at)
+		FROM public_links p JOIN collections c ON c.id = p.collection_id
+		WHERE c.owner_id = ? ORDER BY p.collection_id`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PublicLinkInfo
+	for rows.Next() {
+		var p PublicLinkInfo
+		var created int64
+		if err := rows.Scan(&p.CollectionID, &p.Kind, &p.Slug, &p.Token, &created); err != nil {
+			return nil, err
+		}
+		p.CreatedAt = time.Unix(created, 0)
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // CollectionByPublicToken finds the collection a public link points at.

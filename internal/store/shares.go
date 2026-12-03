@@ -292,6 +292,36 @@ func (s *Store) DeleteShare(collectionID, userID int64) error {
 	return nil
 }
 
+// ReceivedShare is a share of any state mounted for a user, with the owner's
+// username.
+type ReceivedShare struct {
+	Share
+	OwnerName string
+}
+
+// ListReceivedShares returns every share of a user in any state, oldest first.
+func (s *Store) ListReceivedShares(userID int64) ([]ReceivedShare, error) {
+	rows, err := s.DB.Query(
+		`SELECT `+shareColsQ("sh")+`, u.username
+		 FROM collection_shares sh JOIN collections c ON c.id = sh.collection_id
+		 JOIN users u ON u.id = c.owner_id
+		 WHERE sh.user_id = ? ORDER BY sh.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReceivedShare
+	for rows.Next() {
+		var x ReceivedShare
+		if err := rows.Scan(&x.ID, &x.CollectionID, &x.UserID, &x.Kind, &x.Slug, &x.Access, &x.DisplayName, &x.Color, &x.SortOrder, &x.Transparent, &x.State, &x.InviteUID,
+			&x.OwnerName); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
 // Sharees lists who a collection is shared with.
 func (s *Store) Sharees(collectionID int64) ([]Sharee, error) {
 	rows, err := s.DB.Query(

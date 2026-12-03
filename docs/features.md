@@ -238,14 +238,19 @@ no `DAV:sharees` / `DAV:invite` properties, no administrator access level.
 Limits: no audit log, no
 administrator view of other users' collections, English only.
 
-## Importing
+## Importing and exporting
 
 `whitegopher import DIR` loads users (optionally with legacy password hashes),
 calendars, address books and objects from a directory tree in the documented
-[import format](import-format.md), which converters for other servers can
+[data format](data-format.md), which converters for other servers can
 produce. It is idempotent and has a `-dry-run`. Sync tokens are not carried
 over, so clients do one full resync. Shares and scheduling state are not part
-of the format.
+of the import format.
+
+`whitegopher export USER` writes a ZIP of the same tree format plus an
+`export.json` with the account's settings, shares, app passwords and public
+links (secrets blinded as `"[blinded]"`), for GDPR data-export requests. See
+[data format](data-format.md#behavior-of-the-export).
 
 ## Operations
 
