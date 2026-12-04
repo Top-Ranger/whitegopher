@@ -209,8 +209,14 @@ func TestReportStrictness(t *testing.T) {
 	expect(t, st, 400, b)
 	st, b = q(`<c:time-range start="not-a-date" end="20260302T000000Z"/>`)
 	expect(t, st, 400, b)
+	// RFC 4791 7.5: an unsupported collation gets 403 supported-collation.
 	st, b = q(`<c:prop-filter name="SUMMARY"><c:text-match collation="bogus">x</c:text-match></c:prop-filter>`)
-	expect(t, st, 400, b)
+	expect(t, st, 403, b)
+	has(t, b, "supported-collation")
+	// "default" collation (RFC 4790 3.1) and negate-condition="no" are valid.
+	st, b = q(`<c:prop-filter name="SUMMARY"><c:text-match collation="default" negate-condition="no">lunch</c:text-match></c:prop-filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.ics")
 	// Invalid expand / limit-recurrence-set attributes (RFC 4791 9.6.5/9.6.6).
 	mg := func(calData string) (int, string) {
 		st, b, _ := c.req("REPORT", "/dav/calendars/alice/w/", `<c:calendar-multiget `+calNS+`><d:prop><c:calendar-data>`+calData+`</c:calendar-data></d:prop>

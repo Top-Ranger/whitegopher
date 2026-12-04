@@ -82,10 +82,12 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `free-busy-query`. The `Depth` header is enforced where the RFCs require it:
   `sync-collection` only with `Depth: 0` (`400` otherwise, RFC 6578 3.6) and
   `addressbook-query` only with a `Depth` header present (RFC 6352 8.6).
-  Invalid filter attributes — unknown `test`/`match-type`/collation, malformed
-  or inverted `time-range` — get `400` rather than being silently reinterpreted.
-  Collections advertise the supported collations (`i;ascii-casemap`, `i;octet`)
-  via `supported-collation-set`.
+  Invalid filter attributes — unknown `test`/`match-type`, malformed
+  or inverted `time-range` — get `400` rather than being silently reinterpreted;
+  an unsupported collation gets `403 supported-collation` (RFC 4791 7.5,
+  RFC 6352 8.3). Collections advertise the supported collations
+  (`i;ascii-casemap`, `i;unicode-casemap`, `i;octet`; `default` means the
+  case-insensitive one) via `supported-collation-set`.
 - Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`), `expand`
   (instances of a series within a window, in UTC, or as dates for all-day
   events; the moved instances of overrides at their new time) and

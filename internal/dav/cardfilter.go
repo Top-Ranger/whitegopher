@@ -7,14 +7,18 @@ import (
 	"github.com/emersion/go-vcard"
 )
 
-var errInvalidFilter = errors.New("invalid filter")
+var (
+	errInvalidFilter        = errors.New("invalid filter")
+	errUnsupportedCollation = errors.New("unsupported collation")
+)
 
-// validTest, validMatchType and validCollation check the attribute values the
-// RFC 6352 DTD restricts; anything else is rejected with 400.
-func validTest(t string) bool  { return t == "" || t == "anyof" || t == "allof" }
+// validTest and validCollation check the attribute values the RFC 6352 DTD
+// restricts. "default" (RFC 4790 3.1) means the server default collation;
+// anything unsupported is rejected with a supported-collation precondition.
+func validTest(t string) bool { return t == "" || t == "anyof" || t == "allof" }
 func validCollation(c string) bool {
 	switch c {
-	case "", "i;ascii-casemap", "i;unicode-casemap", "i;octet":
+	case "", "default", "i;ascii-casemap", "i;unicode-casemap", "i;octet":
 		return true
 	}
 	return false
@@ -27,9 +31,10 @@ func (tm cardTextMatch) validate() error {
 		return errInvalidFilter
 	}
 	if !validCollation(tm.Collation) {
-		return errInvalidFilter
+		return errUnsupportedCollation
 	}
-	if tm.Negate != "" && tm.Negate != "yes" {
+	// negate-condition: (yes | no) "no" per the RFC 6352 10.5.3 DTD.
+	if tm.Negate != "" && tm.Negate != "yes" && tm.Negate != "no" {
 		return errInvalidFilter
 	}
 	return nil

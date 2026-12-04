@@ -354,10 +354,12 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 }
 
 // The collations the server supports and therefore advertises on collections
-// whose reports use text-match (RFC 4791 7.5.1, RFC 6352 8.3.1).
+// whose reports use text-match (RFC 4791 7.5.1, RFC 6352 8.3.1). CardDAV
+// requires i;ascii-casemap and i;unicode-casemap; both are case-insensitive
+// here, i;octet is case-sensitive.
 const (
-	collationsCal  = `<C:supported-collation>i;ascii-casemap</C:supported-collation><C:supported-collation>i;octet</C:supported-collation>`
-	collationsCard = `<A:supported-collation>i;ascii-casemap</A:supported-collation><A:supported-collation>i;octet</A:supported-collation>`
+	collationsCal  = `<C:supported-collation>i;ascii-casemap</C:supported-collation><C:supported-collation>i;unicode-casemap</C:supported-collation><C:supported-collation>i;octet</C:supported-collation>`
+	collationsCard = `<A:supported-collation>i;ascii-casemap</A:supported-collation><A:supported-collation>i;unicode-casemap</A:supported-collation><A:supported-collation>i;octet</A:supported-collation>`
 )
 
 func reportSet(reports ...string) string {

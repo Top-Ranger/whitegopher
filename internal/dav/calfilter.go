@@ -9,22 +9,15 @@ import (
 	"github.com/Top-Ranger/whitegopher/internal/index"
 )
 
-// validCollationC reports whether c is a collation the server supports and
-// advertises (RFC 4791 7.5: i;ascii-casemap and i;octet, plus i;unicode-casemap
-// treated like the former).
-func validCollationC(c string) bool {
-	switch c {
-	case "", "i;ascii-casemap", "i;unicode-casemap", "i;octet":
-		return true
-	}
-	return false
-}
-
 // validate checks the filter tree: time-ranges must be UTC date-times
-// (RFC 4791 9.9), text-match collations must be supported (RFC 4791 9.8) and
-// negate-condition, if present, must be "yes".
+// (RFC 4791 9.9), text-match collations must be supported (RFC 4791 7.5;
+// unsupported ones yield errUnsupportedCollation) and negate-condition,
+// if present, must be "yes" or "no" (RFC 4791 9.7 DTD).
 func (tm textMatch) validate() error {
-	if !validCollationC(tm.Collation) || (tm.Negate != "" && tm.Negate != "yes") {
+	if !validCollation(tm.Collation) {
+		return errUnsupportedCollation
+	}
+	if tm.Negate != "" && tm.Negate != "yes" && tm.Negate != "no" {
 		return errInvalidFilter
 	}
 	return nil

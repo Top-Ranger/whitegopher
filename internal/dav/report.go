@@ -253,7 +253,13 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	if err := req.Filter.Comp.validate(); err != nil {
-		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
+		// RFC 4791 7.5: an unsupported collation gets the supported-collation
+		// precondition; other filter errors are 400 valid-filter.
+		if errors.Is(err, errUnsupportedCollation) {
+			writeError(w, http.StatusForbidden, "<C:supported-collation/>")
+		} else {
+			writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
+		}
 		return
 	}
 	pf, err := req.Prop.propfind()
@@ -315,7 +321,13 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 		return
 	}
 	if err := req.Filter.validate(); err != nil {
-		http.Error(w, "invalid filter", http.StatusBadRequest)
+		// RFC 6352 8.3: an unsupported collation gets the supported-collation
+		// precondition.
+		if errors.Is(err, errUnsupportedCollation) {
+			writeError(w, http.StatusForbidden, "<A:supported-collation/>")
+		} else {
+			http.Error(w, "invalid filter", http.StatusBadRequest)
+		}
 		return
 	}
 	cands, err := s.Store.QueryObjects(c.ID, "", nil, nil)
