@@ -3,6 +3,7 @@ package dav
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -52,6 +53,10 @@ func parsePropfind(r io.Reader) (propfind, error) {
 	}
 	if err := xml.Unmarshal(body, &doc); err != nil {
 		return pf, err
+	}
+	// RFC 4918 9.1: a non-empty body MUST be a DAV:propfind element.
+	if doc.XMLName != (xml.Name{Space: nsDAV, Local: "propfind"}) {
+		return pf, errors.New("PROPFIND body must be a DAV:propfind element")
 	}
 	pf.allProp = doc.AllProp != nil
 	pf.propName = doc.PropName != nil
@@ -175,7 +180,8 @@ type propItem struct {
 }
 
 // propUpdate is the shared shape of propertyupdate, mkcol and mkcalendar
-// bodies; the root element name is ignored.
+// bodies; parsePropUpdate also reports the root element name so the caller can
+// check it against the method.
 type propUpdate struct {
 	Set []struct {
 		Prop struct {
@@ -189,12 +195,15 @@ type propUpdate struct {
 	} `xml:"DAV: remove"`
 }
 
-func parsePropUpdate(r io.Reader) (pu propUpdate, err error) {
+func parsePropUpdate(r io.Reader) (pu propUpdate, root xml.Name, err error) {
 	body, err := io.ReadAll(io.LimitReader(r, 1<<20))
 	if err != nil || len(bytes.TrimSpace(body)) == 0 {
-		return pu, err
+		return pu, root, err
 	}
-	return pu, xml.Unmarshal(body, &pu)
+	if root, err = rootElement(body); err != nil {
+		return pu, root, err
+	}
+	return pu, root, xml.Unmarshal(body, &pu)
 }
 
 // writeError sends a DAV:error body carrying the given precondition

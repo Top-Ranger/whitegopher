@@ -103,7 +103,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) serveSiteRoot(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	if r.Method == http.MethodOptions {
-		w.Header().Set("DAV", "1, 3, access-control, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing")
+		w.Header().Set("DAV", davHeader)
 		w.Header().Set("Allow", "OPTIONS, PROPFIND")
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -113,9 +113,8 @@ func (s *Server) serveSiteRoot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	switch r.Header.Get("Depth") {
-	case "infinity":
-		writeError(w, http.StatusForbidden, "<D:propfind-finite-depth/>")
+	deep, ok := propfindDepth(w, r)
+	if !ok {
 		return
 	}
 	site := resource{href: "/", props: map[xml.Name]string{
@@ -124,10 +123,33 @@ func (s *Server) serveSiteRoot(w http.ResponseWriter, r *http.Request) {
 		dav("current-user-principal"): hrefXML(s.principalHref(u.Username)),
 	}}
 	out := []resource{site}
-	if r.Header.Get("Depth") == "1" {
+	if deep {
 		out = append(out, s.rootRes(u))
 	}
 	writeMultistatus(w, pf, out, "")
+}
+
+// davHeader lists only the compliance classes the server actually supports:
+// no class 2/3 (locking) and no access-control, since LOCK/UNLOCK/ACL are not
+// implemented (RFC 4918 10.1).
+const davHeader = "1, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing"
+
+// propfindDepth validates the Depth header of a PROPFIND: RFC 4918 9.1 allows
+// only "0", "1" and "infinity". infinity is refused (a documented limit), any
+// other value is a bad request; a missing header means 0 here, not the RFC's
+// infinity default (also documented).
+func propfindDepth(w http.ResponseWriter, r *http.Request) (deep bool, ok bool) {
+	switch d := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth"))); d {
+	case "infinity":
+		writeError(w, http.StatusForbidden, "<D:propfind-finite-depth/>")
+	case "", "0":
+		return false, true
+	case "1":
+		return true, true
+	default:
+		http.Error(w, "invalid Depth header", http.StatusBadRequest)
+	}
+	return false, false
 }
 
 // target is a parsed request path: <base>/<area>/<user>/<slug>/<uri>.
@@ -229,7 +251,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if r.Method == http.MethodOptions {
-		w.Header().Set("DAV", "1, 3, access-control, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing")
+		w.Header().Set("DAV", davHeader)
 		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, GET, HEAD, PUT, DELETE")
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -306,12 +328,10 @@ func (s *Server) propfind(w http.ResponseWriter, r *http.Request, u store.User, 
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	depth := r.Header.Get("Depth")
-	if depth == "infinity" {
-		writeError(w, http.StatusForbidden, "<D:propfind-finite-depth/>")
+	deep, ok := propfindDepth(w, r)
+	if !ok {
 		return
 	}
-	deep := depth == "1"
 
 	var out []resource
 	switch t.n {

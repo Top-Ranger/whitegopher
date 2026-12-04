@@ -175,7 +175,7 @@ func TestSharedAddressBookAndNameCollision(t *testing.T) {
 	has(t, body, "/dav/addressbooks/bob/contacts/", "/dav/addressbooks/bob/alice-contacts/")
 	st, body, _ = b.req("GET", "/dav/addressbooks/bob/alice-contacts/c.vcf", "")
 	expect(t, st, 200, body)
-	st, body, _ = b.req("REPORT", "/dav/addressbooks/bob/alice-contacts/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data/></d:prop><a:filter><a:prop-filter name="FN"><a:text-match>bob</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`)
+	st, body, _ = b.req("REPORT", "/dav/addressbooks/bob/alice-contacts/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data/></d:prop><a:filter><a:prop-filter name="FN"><a:text-match>bob</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`, "Depth", "1")
 	expect(t, st, 207, body)
 	has(t, body, "c.vcf")
 	st, body, _ = b.req("PUT", "/dav/addressbooks/bob/alice-contacts/x.vcf", strings.Replace(vcf, "c1", "x1", 1))

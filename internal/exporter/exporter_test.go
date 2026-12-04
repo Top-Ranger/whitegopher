@@ -83,10 +83,10 @@ func seed(t *testing.T, st *store.Store) (alice, bob store.User) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutObject(store.Object{CollectionID: calID, URI: "e1.ics", UID: "e1", Data: []byte(ev)}, store.PutCond{IfNoneMatchAny: true}); err != nil {
+	if _, err := st.PutObject(store.Object{CollectionID: calID, URI: "e1.ics", UID: "e1", Data: []byte(ev)}, store.PutCond{IfNoneMatch: func(string) bool { return true }}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutObject(store.Object{CollectionID: bookID, URI: "c1.vcf", UID: "c1", Data: []byte(vc)}, store.PutCond{IfNoneMatchAny: true}); err != nil {
+	if _, err := st.PutObject(store.Object{CollectionID: bookID, URI: "c1.vcf", UID: "c1", Data: []byte(vc)}, store.PutCond{IfNoneMatch: func(string) bool { return true }}); err != nil {
 		t.Fatal(err)
 	}
 	cal, err := st.GetCollectionByID(calID)

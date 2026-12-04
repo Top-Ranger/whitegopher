@@ -35,8 +35,9 @@ type Object struct {
 
 // PutCond expresses the conditional-request headers of a PUT.
 type PutCond struct {
-	// IfNoneMatchAny requires that the object does not exist.
-	IfNoneMatchAny bool
+	// IfNoneMatch, when non-nil, is evaluated with weak comparison (RFC 9110
+	// 13.1.2): an existing object whose ETag matches (or "*") fails the PUT.
+	IfNoneMatch func(etag string) bool
 	// IfMatch, when non-nil, requires the current ETag to satisfy it.
 	IfMatch func(etag string) bool
 	// AllowDupUID skips the UID-uniqueness check (used when importing).
@@ -70,7 +71,7 @@ func (s *Store) PutObject(o Object, cond PutCond) (created bool, err error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if cond.IfNoneMatchAny && exists {
+	if cond.IfNoneMatch != nil && exists && cond.IfNoneMatch(oldETag) {
 		return false, ErrPrecondition
 	}
 	if cond.IfMatch != nil && (!exists || !cond.IfMatch(oldETag)) {

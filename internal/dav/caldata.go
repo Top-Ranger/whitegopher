@@ -2,6 +2,7 @@ package dav
 
 import (
 	"bytes"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -48,15 +49,32 @@ type spanXML struct {
 
 // newCalData builds the spec from the children of a calendar-data element.
 // It returns nil when there is nothing to apply (the whole object is wanted).
-func newCalData(comp *compXML, expand, limit *spanXML) *calDataSpec {
-	spec := &calDataSpec{expand: expand.span(), limit: limit.span()}
+// Invalid expand/limit-recurrence-set attributes (RFC 4791 9.6.5/9.6.6: UTC
+// date-times, end after start) or a top-level comp other than VCALENDAR are
+// rejected.
+func newCalData(comp *compXML, expand, limit *spanXML) (*calDataSpec, error) {
+	spec := &calDataSpec{}
+	var err error
+	if expand != nil {
+		if spec.expand, err = expand.span(); err != nil {
+			return nil, err
+		}
+	}
+	if limit != nil {
+		if spec.limit, err = limit.span(); err != nil {
+			return nil, err
+		}
+	}
 	if comp != nil {
+		if !strings.EqualFold(comp.Name, ical.CompCalendar) {
+			return nil, errors.New("calendar-data: top-level comp must be VCALENDAR")
+		}
 		spec.comp = comp.spec()
 	}
 	if spec.comp == nil && spec.expand == nil && spec.limit == nil {
-		return nil
+		return nil, nil
 	}
-	return spec
+	return spec, nil
 }
 
 func (c compXML) spec() *compSpec {
@@ -70,20 +88,21 @@ func (c compXML) spec() *compSpec {
 	return s
 }
 
-func (x *spanXML) span() *timeSpan {
-	if x == nil {
-		return nil
-	}
+func (x *spanXML) span() (*timeSpan, error) {
 	start, err1 := time.Parse("20060102T150405Z", x.Start)
 	end, err2 := time.Parse("20060102T150405Z", x.End)
-	if err1 != nil || err2 != nil || !end.After(start) {
-		return nil
+	if err1 != nil || err2 != nil {
+		return nil, errors.New("expand/limit-recurrence-set need UTC date-times")
 	}
-	return &timeSpan{start, end}
+	if !end.After(start) {
+		return nil, errors.New("expand/limit-recurrence-set: end must be after start")
+	}
+	return &timeSpan{start, end}, nil
 }
 
-// render applies the spec to stored calendar data. Anything it cannot handle
-// returns the data untouched, which is always a valid answer.
+// render applies the spec to stored calendar data. A series it cannot expand
+// reliably is returned unexpanded (a documented deviation from the MUST in
+// RFC 4791 9.6.5).
 func (spec *calDataSpec) render(data []byte) []byte {
 	if spec == nil {
 		return data

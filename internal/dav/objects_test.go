@@ -1,6 +1,7 @@
 package dav_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -178,4 +179,56 @@ func TestLastModified(t *testing.T) {
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/", `<d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>`, "Depth", "1")
 	expect(t, st, 207, b)
 	has(t, b, "<D:getlastmodified>"+lm[0]+"</D:getlastmodified>")
+}
+
+func TestPutAndDepthStrictness(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	st, b, _ := c.req("MKCALENDAR", "/dav/calendars/alice/work/", "")
+	expect(t, st, 201, b)
+
+	// PUT requires a Content-Type matching the collection kind.
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "")
+	expect(t, st, 403, b)
+	has(t, b, "supported-calendar-data")
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "text/vcard")
+	expect(t, st, 403, b)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "text/calendar")
+	expect(t, st, 201, b)
+
+	// If-None-Match with the current ETag (weak comparison) must fail the PUT.
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/ev1.ics", `<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`, "Depth", "0")
+	expect(t, st, 207, b)
+	m := regexp.MustCompile(`<D:getetag>"([^"]+)"</D:getetag>`).FindStringSubmatch(b)
+	if m == nil {
+		t.Fatal("no etag in " + b)
+	}
+	etag := m[1]
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "text/calendar", "If-None-Match", `"`+etag+`"`)
+	expect(t, st, 412, b)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "text/calendar", "If-None-Match", `W/"`+etag+`"`)
+	expect(t, st, 412, b)
+
+	// PROPFIND Depth: only 0, 1 and infinity (infinity -> 403); anything else 400.
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/", "", "Depth", "2")
+	expect(t, st, 400, b)
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/", "", "Depth", "infinity")
+	expect(t, st, 403, b)
+	has(t, b, "propfind-finite-depth")
+
+	// MKCOL/MKCALENDAR with an unsettable property: 207 with 403, nothing created.
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/strict/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><x:dead xmlns:x="http://example.com/ns/">x</x:dead></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 207, b)
+	has(t, b, "403 Forbidden", "dead")
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/", `<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`, "Depth", "1")
+	lacks(t, b, "strict")
+
+	// PROPPATCH body must be a DAV:propertyupdate element.
+	st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/work/", `<d:banana xmlns:d="DAV:"/>`)
+	expect(t, st, 400, b)
+
+	// OPTIONS advertises only the compliance classes actually supported.
+	resp, _ := do(t, "OPTIONS", c.url+"/dav/", alice, pw, "", nil)
+	if d := resp.Header.Get("DAV"); strings.Contains(d, "access-control") || strings.Contains(d, "3") {
+		t.Fatalf("DAV header advertises unsupported classes: %q", d)
+	}
 }

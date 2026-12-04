@@ -148,7 +148,7 @@ func TestAddressbookQuery(t *testing.T) {
 	c.req("PUT", "/dav/addressbooks/alice/b/1.vcf", card("1", "Alice Doe", "alice@example.com"))
 	c.req("PUT", "/dav/addressbooks/alice/b/2.vcf", card("2", "Bob Roe", "bob@example.org"))
 	q := func(filter string) string {
-		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data/></d:prop>`+filter+`</a:addressbook-query>`)
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data/></d:prop>`+filter+`</a:addressbook-query>`, "Depth", "1")
 		expect(t, st, 207, b)
 		return b
 	}
@@ -172,7 +172,7 @@ func TestAddressbookQueryLimit(t *testing.T) {
 		c.req("PUT", "/dav/addressbooks/alice/b/"+n+".vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:"+n+"\r\nFN:P"+n+"\r\nN:;P"+n+";;;\r\nEND:VCARD\r\n")
 	}
 	q := func(limit string) string {
-		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop>`+limit+`</a:addressbook-query>`)
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop>`+limit+`</a:addressbook-query>`, "Depth", "1")
 		expect(t, st, 207, b)
 		return b
 	}
@@ -184,4 +184,51 @@ func TestAddressbookQueryLimit(t *testing.T) {
 	b = q(`<a:limit><a:nresults>3</a:nresults></a:limit>`)
 	has(t, b, "1.vcf", "2.vcf", "3.vcf")
 	lacks(t, b, "507")
+}
+
+func TestReportStrictness(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/w/", "")
+	c.req("PUT", "/dav/calendars/alice/w/a.ics", event("a", "Lunch", "20260301T120000Z", "20260301T130000Z", ""))
+	c.req("MKCOL", "/dav/addressbooks/alice/b/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	c.req("PUT", "/dav/addressbooks/alice/b/1.vcf", vcf)
+
+	// RFC 6578 3.6: sync-collection is only defined for Depth 0.
+	st, b, _ := c.req("REPORT", "/dav/calendars/alice/w/", `<d:sync-collection xmlns:d="DAV:"><d:sync-token></d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`, "Depth", "1")
+	expect(t, st, 400, b)
+	// RFC 6352 8.6: addressbook-query must carry a Depth header.
+	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></a:addressbook-query>`)
+	expect(t, st, 400, b)
+	// Invalid filter pieces are rejected, not silently reinterpreted.
+	q := func(inner string) (int, string) {
+		st, b, _ := c.req("REPORT", "/dav/calendars/alice/w/", `<c:calendar-query `+calNS+`><d:prop><d:getetag/></d:prop>
+			<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">`+inner+`</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`)
+		return st, b
+	}
+	st, b = q(`<c:time-range start="20260302T000000Z" end="20260301T000000Z"/>`)
+	expect(t, st, 400, b)
+	st, b = q(`<c:time-range start="not-a-date" end="20260302T000000Z"/>`)
+	expect(t, st, 400, b)
+	st, b = q(`<c:prop-filter name="SUMMARY"><c:text-match collation="bogus">x</c:text-match></c:prop-filter>`)
+	expect(t, st, 400, b)
+	// Invalid expand / limit-recurrence-set attributes (RFC 4791 9.6.5/9.6.6).
+	mg := func(calData string) (int, string) {
+		st, b, _ := c.req("REPORT", "/dav/calendars/alice/w/", `<c:calendar-multiget `+calNS+`><d:prop><c:calendar-data>`+calData+`</c:calendar-data></d:prop>
+			<d:href>/dav/calendars/alice/w/a.ics</d:href></c:calendar-multiget>`)
+		return st, b
+	}
+	st, b = mg(`<c:expand start="20260302T000000Z" end="20260301T000000Z"/>`)
+	expect(t, st, 400, b)
+	st, b = mg(`<c:expand start="20260301T000000" end="20260302T000000Z"/>`) // not UTC
+	expect(t, st, 400, b)
+	st, b = mg(`<c:limit-recurrence-set start="bogus" end="20260302T000000Z"/>`)
+	expect(t, st, 400, b)
+	st, b = mg(`<c:comp name="VEVENT"/>`)
+	expect(t, st, 400, b)
+	// Invalid CardDAV filter attributes (RFC 6352 10.4/10.5).
+	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop><a:filter test="sometimes"><a:prop-filter name="FN"><a:text-match match-type="fuzzy">x</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`, "Depth", "1")
+	expect(t, st, 400, b)
+	// A PROPFIND body must be a DAV:propfind element.
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/w/", `<d:banana xmlns:d="DAV:"/>`, "Depth", "0")
+	expect(t, st, 400, b)
 }

@@ -156,6 +156,7 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 		p[dav("resourcetype")] = "<D:collection/><C:schedule-inbox/>"
 		p[dav("current-user-privilege-set")] = privInbox
 		p[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>")
+		p[cal("supported-collation-set")] = collationsCal
 		if def, err := s.Store.DefaultCalendar(u, "VEVENT"); err == nil {
 			p[cal("schedule-default-calendar-URL")] = hrefXML(s.collHref("calendars", u.Username, def.Slug))
 		}
@@ -184,12 +185,14 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 		p[cal("supported-calendar-component-set")] = comps.String()
 		p[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>", "<C:free-busy-query/>")
 		p[cal("supported-calendar-data")] = `<C:calendar-data content-type="text/calendar" version="2.0"/>`
+		p[cal("supported-collation-set")] = collationsCal
 	} else {
 		p[dav("resourcetype")] = "<D:collection/><A:addressbook/>"
 		p[dav("supported-report-set")] = reportSet("<A:addressbook-multiget/>", "<A:addressbook-query/>")
 		p[card("addressbook-description")] = esc(c.Description)
 		p[card("supported-address-data")] = `<A:address-data-type content-type="text/vcard" version="3.0"/>` +
 			`<A:address-data-type content-type="text/vcard" version="4.0"/>`
+		p[card("supported-collation-set")] = collationsCard
 	}
 	s.sharingProps(u, c, p)
 	return resource{href: s.collHref(areaOf(c.Kind), u.Username, c.Slug), props: p}
@@ -349,6 +352,13 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 	}
 	return true, true
 }
+
+// The collations the server supports and therefore advertises on collections
+// whose reports use text-match (RFC 4791 7.5.1, RFC 6352 8.3.1).
+const (
+	collationsCal  = `<C:supported-collation>i;ascii-casemap</C:supported-collation><C:supported-collation>i;octet</C:supported-collation>`
+	collationsCard = `<A:supported-collation>i;ascii-casemap</A:supported-collation><A:supported-collation>i;octet</A:supported-collation>`
+)
 
 func reportSet(reports ...string) string {
 	reports = append(reports, "<D:sync-collection/>")
