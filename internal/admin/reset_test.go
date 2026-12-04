@@ -59,12 +59,12 @@ func TestPasswordResetByEmail(t *testing.T) {
 	off := build(nil, "")
 	resp, b := off.do(off.cli, "GET", "/admin/forgot", nil)
 	status(t, resp, 404, b)
-	resp, b = off.do(off.cli, "GET", "/admin/login", nil)
+	_, b = off.do(off.cli, "GET", "/admin/login", nil)
 	if strings.Contains(b, "/admin/forgot") {
 		t.Fatal("forgot link shown while disabled")
 	}
 	e := build(mail, "https://cal.example.com/")
-	resp, b = e.do(e.cli, "GET", "/admin/login", nil)
+	_, b = e.do(e.cli, "GET", "/admin/login", nil)
 	contains(t, b, "/admin/forgot")
 
 	// Unknown names and accounts without email get the same answer and no mail.
@@ -117,7 +117,7 @@ func TestPasswordResetByEmail(t *testing.T) {
 	if _, ok := a.Verify("bob", "old-password1"); ok {
 		t.Fatal("old password still works")
 	}
-	resp, b = e.do(bc, "GET", "/admin/", nil)
+	resp, _ = e.do(bc, "GET", "/admin/", nil)
 	if resp.Header.Get("Location") != "/admin/login" {
 		t.Fatal("session survived the reset")
 	}

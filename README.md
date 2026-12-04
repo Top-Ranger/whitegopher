@@ -42,7 +42,7 @@ migrating from other servers (converters: [whitegopher-contrib](https://github.c
 
 ## Quick start (development)
 
-Needs Go 1.26+ and a MariaDB/MySQL database you can write to:
+Needs Go 1.27+ and a MariaDB/MySQL database you can write to:
 
 ```sh
 mysql -e "CREATE DATABASE whitegopher CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"

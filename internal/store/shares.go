@@ -91,12 +91,14 @@ func (s *Store) FreeSlug(userID int64, kind string, bases ...string) (string, er
 	return "", errors.New("store: no free name for the shared collection")
 }
 
-func newInviteUID() string {
+// newInviteUID returns a fresh random invite UID. A failure of the system
+// RNG is returned as an error: the share must not be created without one.
+func newInviteUID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		panic(err)
+		return "", fmt.Errorf("store: crypto/rand failure: %w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 // SetShare shares collection c with the user at the given access level,
@@ -134,9 +136,13 @@ func (s *Store) SetShare(c Collection, userID int64, access string, requireAccep
 			if requireAccept {
 				state = SharePending
 			}
+			inviteUID, uerr := newInviteUID()
+			if uerr != nil {
+				return Share{}, uerr
+			}
 			if _, err := s.DB.Exec(
 				`INSERT INTO collection_shares (collection_id, user_id, kind, slug, access, state, invite_uid) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				c.ID, userID, c.Kind, slug, access, state, newInviteUID()); err != nil {
+				c.ID, userID, c.Kind, slug, access, state, inviteUID); err != nil {
 				return Share{}, err
 			}
 		} else if err != nil {

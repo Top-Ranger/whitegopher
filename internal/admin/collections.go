@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -82,9 +83,13 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, sess *session
 
 var slugStrip = regexp.MustCompile(`[^a-z0-9]+`)
 
+// errSlugUnavailable marks a slug the user could fix (invalid or taken),
+// as opposed to an internal error.
+var errSlugUnavailable = errors.New("admin: URL name invalid or already in use")
+
 // slugFor derives a collection URL name from the requested slug or the
 // display name, making it unique among the user's collections of that kind.
-func (s *Server) slugFor(ownerID int64, kind, wanted, name string) (string, bool) {
+func (s *Server) slugFor(ownerID int64, kind, wanted, name string) (string, error) {
 	slug := strings.TrimSpace(wanted)
 	explicit := slug != ""
 	if !explicit {
@@ -93,22 +98,26 @@ func (s *Server) slugFor(ownerID int64, kind, wanted, name string) (string, bool
 			slug = slug[:64]
 		}
 		if slug == "" {
-			slug = randomHex(4)
+			rnd, err := randomHex(4)
+			if err != nil {
+				return "", err
+			}
+			slug = rnd
 		}
 	}
 	if !explicit && !dav.ValidSlug(slug) && dav.ValidSlug(slug+"-1") {
 		slug += "-1" // e.g. a name that collides with a reserved one like "inbox"
 	}
 	if !dav.ValidSlug(slug) {
-		return "", false
+		return "", errSlugUnavailable
 	}
 	base := slug
 	for i := 2; ; i++ {
 		if taken, err := s.Store.SlugTaken(ownerID, kind, slug); err == nil && !taken {
-			return slug, true
+			return slug, nil
 		}
 		if explicit || i > 50 {
-			return "", false
+			return "", errSlugUnavailable
 		}
 		slug = base + "-" + strconv.Itoa(i)
 	}
@@ -130,9 +139,13 @@ func (s *Server) createCollection(w http.ResponseWriter, r *http.Request, sess *
 		s.dashboardError(w, r, sess, "A name is required.")
 		return
 	}
-	slug, ok := s.slugFor(sess.User.ID, kind, r.PostFormValue("slug"), name)
-	if !ok {
+	slug, err := s.slugFor(sess.User.ID, kind, r.PostFormValue("slug"), name)
+	if errors.Is(err, errSlugUnavailable) {
 		s.dashboardError(w, r, sess, "That URL name is invalid or already in use.")
+		return
+	}
+	if err != nil {
+		s.fail(w, err)
 		return
 	}
 	c := store.Collection{

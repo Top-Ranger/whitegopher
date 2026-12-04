@@ -3,6 +3,7 @@ package sched
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -91,11 +92,13 @@ func (s *Service) Classify(u store.User, oldData, newData []byte) (scheduling, s
 	return true, old == nil || significantChange(old, nw)
 }
 
-// NewScheduleTag returns a fresh random Schedule-Tag.
-func NewScheduleTag() string {
+// NewScheduleTag returns a fresh random Schedule-Tag. A failure of the
+// system RNG is returned as an error: the caller must fail the operation
+// rather than store an object with an empty tag.
+func NewScheduleTag() (string, error) {
 	b := make([]byte, 12)
 	if _, err := rand.Read(b); err != nil {
-		panic(err)
+		return "", fmt.Errorf("sched: crypto/rand failure: %w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
