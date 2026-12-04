@@ -22,10 +22,13 @@ work is in [roadmap.md](roadmap.md); options are in
   `/dav/addressbooks/<user>/<name>/`. `/` redirects to the admin UI.
 
 Limits: no `Depth: infinity` (an explicit one gets `403 propfind-finite-depth`; a
-missing `Depth` header is treated as 0, not as RFC 4918's infinity); only the
+missing `Depth` header is treated as 0, not as RFC 4918's infinity, and any
+other value than 0/1/infinity gets `400`); only the
 properties listed here are stored, so arbitrary dead properties set with
-`PROPPATCH` are refused; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
-methods; `PROPFIND` on `/` answers only the current-user-principal and the DAV
+`PROPPATCH` — or with `MKCOL`/`MKCALENDAR`, which then fail with `403` in a `207`
+and create nothing — are refused; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
+methods (the `DAV` header therefore advertises only class 1 plus the CalDAV/CardDAV
+tokens, not `3` or `access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
 root; objects are limited by `limits.max_request_mib` (10 MiB by default).
 
 ## Authentication
@@ -61,21 +64,36 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   Shared collections count against their owner.
 - Calendars (events, tasks, journals) and address books, with name,
   description, color, order and allowed component types.
-- Objects: `PUT` with `If-Match` / `If-None-Match`, ETags, validation
+- Objects: `PUT` requires a `Content-Type` matching the collection kind
+  (`text/calendar` for calendars; `text/vcard` — or the legacy alias
+  `text/x-vcard` — for address books), since without it the media type cannot be
+  checked; anything else gets `403 supported-calendar-data` /
+  `supported-address-data`. Objects are validated on `PUT`
   (iCalendar 2.0, vCard 2.1/3.0/4.0, one UID per object, allowed component
-  types) and UID-conflict detection (`no-uid-conflict`). `If-Match` is
+  types) with UID-conflict detection (`no-uid-conflict`), `If-Match` /
+  `If-None-Match` and ETags. `If-Match` is
   compared strongly and checked atomically with the write (`412` on mismatch);
-  `If-None-Match` on the public feed uses weak comparison.
+  `If-None-Match` uses weak comparison and also covers explicit ETag lists
+  (`412` on match, not just `*`); on the public feed it is weak as well.
 - Reports: `calendar-multiget`, `calendar-query` (component, property,
   parameter and text-match filters; time-range with recurrence expansion),
   `addressbook-multiget`, `addressbook-query` (`anyof`/`allof`, `contains`,
   `equals`, `starts-with`, `ends-with`), `sync-collection` (RFC 6578),
-  `free-busy-query`.
+  `free-busy-query`. The `Depth` header is enforced where the RFCs require it:
+  `sync-collection` only with `Depth: 0` (`400` otherwise, RFC 6578 3.6) and
+  `addressbook-query` only with a `Depth` header present (RFC 6352 8.6).
+  Invalid filter attributes — unknown `test`/`match-type`, malformed
+  or inverted `time-range` — get `400` rather than being silently reinterpreted;
+  an unsupported collation gets `403 supported-collation` (RFC 4791 7.5,
+  RFC 6352 8.3). Collections advertise the supported collations
+  (`i;ascii-casemap`, `i;unicode-casemap`, `i;octet`; `default` means the
+  case-insensitive one) via `supported-collation-set`.
 - Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`), `expand`
   (instances of a series within a window, in UTC, or as dates for all-day
   events; the moved instances of overrides at their new time) and
   `limit-recurrence-set`, in `calendar-query`, `calendar-multiget` and
-  `sync-collection`.
+  `sync-collection`. Malformed `expand`/`limit-recurrence-set` attributes
+  (non-UTC, `end` not after `start`) get `400` (RFC 4791 9.6.5/9.6.6).
 - `addressbook-query` honors `<limit><nresults>`: the first matches are sent
   and the collection gets `507` with `number-of-matches-within-limits`.
 - Objects carry `Last-Modified` (and `DAV:getlastmodified`); a `GET` with
@@ -88,14 +106,19 @@ delivering invitations into a full mailbox; a time-range query
 matches a moved recurrence instance at its original time too (rare false
 positive); times with non-IANA `TZID`s (e.g. Windows zone names) are treated as
 unindexed, which keeps queries correct but slower;
-only `text/calendar` and `text/vcard` are served.
+only `text/calendar` and `text/vcard` are served (PUT additionally accepts the
+legacy `text/x-vcard` alias, see above); if a series cannot be expanded
+reliably when `expand` is requested (unknown `TZID`, more instances than the
+internal cap), the object is returned unexpanded instead of failing the report
+— a deliberate deviation from the MUST in RFC 4791 9.6.5.
 
 ## Scheduling (RFC 6638 / iTIP)
 
 Advertised as `calendar-auto-schedule`; processing is server-side ("implicit").
 
 - Every user has a scheduling **inbox** (`/dav/calendars/<user>/inbox/`, read
-  only except for deleting items) and an **outbox** (`.../outbox/`, POST only).
+  only except for deleting items) and an **outbox** (`.../outbox/`, POST only,
+  with `Content-Type: text/calendar` required on the POST).
   The names `inbox` and `outbox` are reserved. Inbox items older than
   `scheduling.inbox_retention_days` (90) are pruned; clients are told through sync.
 - Users are matched by account **email** (case-insensitive, unique) or

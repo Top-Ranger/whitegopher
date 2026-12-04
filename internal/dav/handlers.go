@@ -69,7 +69,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		http.Error(w, "already exists", http.StatusMethodNotAllowed)
 		return
 	}
-	pu, err := parsePropUpdate(r.Body)
+	pu, root, err := parsePropUpdate(r.Body)
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
@@ -79,9 +79,15 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	// An empty body is allowed; otherwise it must be a mkcol/mkcalendar element.
+	if root != (xml.Name{}) && root != dav("mkcol") && root != cal("mkcalendar") {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 
 	c := store.Collection{OwnerID: u.ID, Kind: kind, Slug: t.slug}
 	typed := r.Method == "MKCALENDAR" // MKCOL must state the resource type
+	var unsettable []xml.Name
 	for _, set := range pu.Set {
 		for _, it := range set.Prop.Items {
 			switch it.XMLName {
@@ -92,6 +98,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				}
 			case cal("supported-calendar-component-set"):
 				if kind != store.KindCalendar {
+					unsettable = append(unsettable, it.XMLName)
 					continue
 				}
 				var names []string
@@ -103,12 +110,30 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				}
 				c.Components = strings.Join(names, ",")
 			default:
-				applyProp(&c, it, false) // unknown properties are ignored on creation
+				if known, _ := applyProp(&c, it, false); !known {
+					unsettable = append(unsettable, it.XMLName)
+				}
 			}
 		}
 	}
 	if !typed {
 		writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+		return
+	}
+	if len(unsettable) > 0 {
+		// RFC 4918 9.3: properties that cannot be set fail with 403 in a 207,
+		// and nothing is created.
+		var b strings.Builder
+		b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n<D:multistatus" + nsDecl + "><D:response>")
+		b.WriteString(hrefXML(s.collHref(areaOf(kind), u.Username, t.slug)))
+		b.WriteString("<D:propstat><D:prop>")
+		for _, n := range unsettable {
+			b.WriteString("<" + qname(n) + "/>")
+		}
+		b.WriteString(`</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response></D:multistatus>`)
+		w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
+		w.WriteHeader(http.StatusMultiStatus)
+		io.WriteString(w, b.String())
 		return
 	}
 	if kind == store.KindAddressBook {
@@ -133,8 +158,8 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	if !ok {
 		return
 	}
-	pu, err := parsePropUpdate(r.Body)
-	if err != nil {
+	pu, root, err := parsePropUpdate(r.Body)
+	if err != nil || root != dav("propertyupdate") {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -275,17 +300,18 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		return
 	}
 	isCal := c.Kind == store.KindCalendar
+	// The Content-Type is required: without it the media type is unknown, so
+	// the supported-calendar-data / supported-address-data precondition cannot
+	// be verified. text/x-vcard is accepted as a legacy alias for vCard.
 	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
-	if ct != "" {
-		okType := (isCal && ct == "text/calendar") || (!isCal && (ct == "text/vcard" || ct == "text/x-vcard"))
-		if !okType {
-			if isCal {
-				writeError(w, http.StatusForbidden, "<C:supported-calendar-data/>")
-			} else {
-				writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
-			}
-			return
+	okType := (isCal && ct == "text/calendar") || (!isCal && (ct == "text/vcard" || ct == "text/x-vcard"))
+	if !okType {
+		if isCal {
+			writeError(w, http.StatusForbidden, "<C:supported-calendar-data/>")
+		} else {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
 		}
+		return
 	}
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -308,7 +334,11 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 
 	var cond store.PutCond
-	cond.IfNoneMatchAny = strings.TrimSpace(r.Header.Get("If-None-Match")) == "*"
+	// RFC 9110 13.1.2: If-None-Match uses weak comparison and covers "*" as
+	// well as explicit ETag lists.
+	if h := strings.TrimSpace(r.Header.Get("If-None-Match")); h != "" {
+		cond.IfNoneMatch = weakETagMatcher(h)
+	}
 	if h := r.Header.Get("If-Match"); h != "" {
 		cond.IfMatch = etagMatcher(h)
 	}
@@ -570,7 +600,8 @@ func (s *Server) outbox(w http.ResponseWriter, r *http.Request, u store.User, t 
 }
 
 func (s *Server) outboxPost(w http.ResponseWriter, r *http.Request, u store.User) {
-	if ct := strings.ToLower(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(ct, "text/calendar") {
+	// The outbox takes iTIP messages: Content-Type text/calendar is required.
+	if ct := strings.ToLower(r.Header.Get("Content-Type")); !strings.HasPrefix(ct, "text/calendar") {
 		writeError(w, http.StatusForbidden, "<C:supported-calendar-data/>")
 		return
 	}

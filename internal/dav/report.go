@@ -29,17 +29,21 @@ type propList struct {
 	} `xml:",any"`
 }
 
-func (p *propList) propfind() propfind {
+func (p *propList) propfind() (propfind, error) {
 	var pf propfind
 	if p != nil {
 		for _, it := range p.Items {
 			pf.props = append(pf.props, it.XMLName)
 			if it.XMLName == cal("calendar-data") {
-				pf.calData = newCalData(it.Comp, it.Expand, it.Limit)
+				cd, err := newCalData(it.Comp, it.Expand, it.Limit)
+				if err != nil {
+					return pf, err
+				}
+				pf.calData = cd
 			}
 		}
 	}
-	return pf
+	return pf, nil
 }
 
 type multigetReq struct {
@@ -81,8 +85,18 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t 
 	case root == cal("calendar-query") && isCal:
 		s.calendarQuery(w, r, u, c, body)
 	case root == card("addressbook-query") && !isCal:
+		// RFC 6352 8.6: the request MUST include a Depth header.
+		if strings.TrimSpace(r.Header.Get("Depth")) == "" {
+			http.Error(w, "addressbook-query requires a Depth header", http.StatusBadRequest)
+			return
+		}
 		s.addressbookQuery(w, r, u, c, body)
 	case root == dav("sync-collection"):
+		// RFC 6578 3.6: only defined for Depth 0; a missing header defaults to 0.
+		if d := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth"))); d != "" && d != "0" {
+			http.Error(w, "sync-collection requires Depth 0", http.StatusBadRequest)
+			return
+		}
 		s.syncCollection(w, r, u, c, body)
 	default:
 		writeError(w, http.StatusForbidden, "<D:supported-report/>")
@@ -108,7 +122,11 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	pf := req.Prop.propfind()
+	pf, err := req.Prop.propfind()
+	if err != nil {
+		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		return
+	}
 	base := s.collHref(areaOf(c.Kind), u.Username, c.Slug)
 	var out []resource
 	for _, h := range req.Hrefs {
@@ -151,7 +169,11 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 			return
 		}
 	}
-	pf := req.Prop.propfind()
+	pf, err := req.Prop.propfind()
+	if err != nil {
+		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		return
+	}
 	wantData := false
 	for _, n := range pf.props {
 		wantData = wantData || n == cal("calendar-data") || n == card("address-data")
@@ -230,6 +252,21 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
 		return
 	}
+	if err := req.Filter.Comp.validate(); err != nil {
+		// RFC 4791 7.5: an unsupported collation gets the supported-collation
+		// precondition; other filter errors are 400 valid-filter.
+		if errors.Is(err, errUnsupportedCollation) {
+			writeError(w, http.StatusForbidden, "<C:supported-collation/>")
+		} else {
+			writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
+		}
+		return
+	}
+	pf, err := req.Prop.propfind()
+	if err != nil {
+		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		return
+	}
 	top := req.Filter.Comp
 	// SQL prefilter: valid only for a single, positive, direct child filter.
 	var component string
@@ -268,7 +305,7 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 			hits = append(hits, o)
 		}
 	}
-	s.respondObjects(w, u, c, req.Prop.propfind(), hits)
+	s.respondObjects(w, u, c, pf, hits)
 }
 
 func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
@@ -281,6 +318,16 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 	}
 	if err := xml.Unmarshal(body, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := req.Filter.validate(); err != nil {
+		// RFC 6352 8.3: an unsupported collation gets the supported-collation
+		// precondition.
+		if errors.Is(err, errUnsupportedCollation) {
+			writeError(w, http.StatusForbidden, "<A:supported-collation/>")
+		} else {
+			http.Error(w, "invalid filter", http.StatusBadRequest)
+		}
 		return
 	}
 	cands, err := s.Store.QueryObjects(c.ID, "", nil, nil)
@@ -298,7 +345,11 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 			hits = append(hits, o)
 		}
 	}
-	pf := req.Prop.propfind()
+	pf, err := req.Prop.propfind()
+	if err != nil {
+		http.Error(w, "invalid address-data request", http.StatusBadRequest)
+		return
+	}
 	if req.Limit != nil && req.Limit.NResults > 0 && len(hits) > req.Limit.NResults {
 		// RFC 6352 8.6.1: send the first nresults matches and flag the
 		// request URI as truncated.

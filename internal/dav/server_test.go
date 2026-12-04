@@ -35,6 +35,15 @@ func do(t *testing.T, method, url, user, pass, body string, hdr map[string]strin
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
+	// PUT/POST default to the content type implied by the path, so tests can
+	// omit it; pass "Content-Type", "" explicitly to send none.
+	if _, ok := hdr["Content-Type"]; !ok && (method == "PUT" || method == "POST") {
+		ct := "text/calendar"
+		if strings.HasSuffix(url, ".vcf") {
+			ct = "text/vcard"
+		}
+		req.Header.Set("Content-Type", ct)
+	}
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {

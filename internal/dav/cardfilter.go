@@ -1,10 +1,72 @@
 package dav
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/emersion/go-vcard"
 )
+
+var (
+	errInvalidFilter        = errors.New("invalid filter")
+	errUnsupportedCollation = errors.New("unsupported collation")
+)
+
+// validTest and validCollation check the attribute values the RFC 6352 DTD
+// restricts. "default" (RFC 4790 3.1) means the server default collation;
+// anything unsupported is rejected with a supported-collation precondition.
+func validTest(t string) bool { return t == "" || t == "anyof" || t == "allof" }
+func validCollation(c string) bool {
+	switch c {
+	case "", "default", "i;ascii-casemap", "i;unicode-casemap", "i;octet":
+		return true
+	}
+	return false
+}
+
+func (tm cardTextMatch) validate() error {
+	switch tm.MatchType {
+	case "", "equals", "contains", "starts-with", "ends-with":
+	default:
+		return errInvalidFilter
+	}
+	if !validCollation(tm.Collation) {
+		return errUnsupportedCollation
+	}
+	// negate-condition: (yes | no) "no" per the RFC 6352 10.5.3 DTD.
+	if tm.Negate != "" && tm.Negate != "yes" && tm.Negate != "no" {
+		return errInvalidFilter
+	}
+	return nil
+}
+
+// validate checks the whole filter tree against the RFC 6352 10.4/10.5 DTD.
+func (f cardFilterSpec) validate() error {
+	if !validTest(f.Test) {
+		return errInvalidFilter
+	}
+	for _, pf := range f.PropFilters {
+		if pf.Name == "" || !validTest(pf.Test) {
+			return errInvalidFilter
+		}
+		for _, tm := range pf.TextMatches {
+			if err := tm.validate(); err != nil {
+				return err
+			}
+		}
+		for _, pr := range pf.ParamFilters {
+			if pr.Name == "" {
+				return errInvalidFilter
+			}
+			if pr.TextMatch != nil {
+				if err := pr.TextMatch.validate(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
 
 type cardTextMatch struct {
 	Text      string `xml:",chardata"`

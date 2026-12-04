@@ -9,6 +9,85 @@ import (
 	"github.com/Top-Ranger/whitegopher/internal/index"
 )
 
+// validate checks the filter tree: time-ranges must be UTC date-times
+// (RFC 4791 9.9), text-match collations must be supported (RFC 4791 7.5;
+// unsupported ones yield errUnsupportedCollation) and negate-condition,
+// if present, must be "yes" or "no" (RFC 4791 9.7 DTD).
+func (tm textMatch) validate() error {
+	if !validCollation(tm.Collation) {
+		return errUnsupportedCollation
+	}
+	if tm.Negate != "" && tm.Negate != "yes" && tm.Negate != "no" {
+		return errInvalidFilter
+	}
+	return nil
+}
+
+// validate enforces RFC 4791 9.9: UTC date-times, at least one attribute,
+// and end after start when both are present.
+func (tr timeRange) validate() error {
+	start, end, err := tr.bounds()
+	if err != nil {
+		return err
+	}
+	if tr.Start == "" && tr.End == "" {
+		return errInvalidFilter
+	}
+	if tr.Start != "" && tr.End != "" && !end.After(start) {
+		return errInvalidFilter
+	}
+	return nil
+}
+
+func (pf propFilter) validate() error {
+	if pf.Name == "" {
+		return errInvalidFilter
+	}
+	if pf.TimeRange != nil {
+		if err := pf.TimeRange.validate(); err != nil {
+			return err
+		}
+	}
+	if pf.TextMatch != nil {
+		if err := pf.TextMatch.validate(); err != nil {
+			return err
+		}
+	}
+	for _, pr := range pf.ParamFilters {
+		if pr.Name == "" {
+			return errInvalidFilter
+		}
+		if pr.TextMatch != nil {
+			if err := pr.TextMatch.validate(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (f compFilter) validate() error {
+	if f.Name == "" {
+		return errInvalidFilter
+	}
+	if f.TimeRange != nil {
+		if err := f.TimeRange.validate(); err != nil {
+			return err
+		}
+	}
+	for _, pf := range f.PropFilters {
+		if err := pf.validate(); err != nil {
+			return err
+		}
+	}
+	for _, cf := range f.CompFilters {
+		if err := cf.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const icalUTC = "20060102T150405Z"
 
 type timeRange struct {
