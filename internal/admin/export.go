@@ -20,7 +20,9 @@ func (s *Server) exportData(w http.ResponseWriter, r *http.Request, sess *sessio
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, err := exporter.Export(s.Store, sess.User.ID, f); err != nil {
+	// GDPR export: secrets stay blinded; the CLI-only -with-secrets switch
+	// is what writes real credentials for server-to-server transfers.
+	if _, err := exporter.Export(s.Store, sess.User.ID, f, exporter.Options{}); err != nil {
 		s.fail(w, err)
 		return
 	}

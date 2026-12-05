@@ -68,6 +68,14 @@ func (s *Store) ListPublicLinks(ownerID int64) ([]PublicLinkInfo, error) {
 	return out, rows.Err()
 }
 
+// RestorePublicLink inserts a public link with its original token and
+// creation time, so the published address keeps working after a transfer.
+func (s *Store) RestorePublicLink(collectionID int64, token string, createdAt time.Time) error {
+	_, err := s.DB.Exec(`INSERT INTO public_links (collection_id, token, created_at) VALUES (?, ?, ?)
+		ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = VALUES(created_at)`, collectionID, token, createdAt.UTC())
+	return err
+}
+
 // CollectionByPublicToken finds the collection a public link points at.
 func (s *Store) CollectionByPublicToken(token string) (Collection, error) {
 	c, err := scanCollection(s.DB.QueryRow(`SELECT `+collCols+` FROM collections WHERE id = (SELECT collection_id FROM public_links WHERE token = ?)`, token))

@@ -273,16 +273,20 @@ administrator view of other users' collections, English only.
 
 ## Importing and exporting
 
-`whitegopher import DIR` loads users (optionally with legacy password hashes),
-calendars, address books and objects from a directory tree in the documented
-[data format](data-format.md), which converters for other servers can
-produce. It is idempotent and has a `-dry-run`. Sync tokens are not carried
-over, so clients do one full resync. Shares and scheduling state are not part
-of the import format.
+`whitegopher import DIR|FILE.zip` loads users (optionally with legacy
+password hashes), calendars, address books and objects from a directory tree
+or a ZIP archive in the documented [data format](data-format.md), which
+converters for other servers can produce. It is idempotent and has a
+`-dry-run`. Sync tokens are not carried over, so clients do one full resync.
+Shares and scheduling state are not part of the import format.
 
-`whitegopher export USER` writes a ZIP of the same tree format plus an
-`export.json` with the account's settings, shares, app passwords and public
-links (secrets blinded as `"[blinded]"`), for GDPR data-export requests. See
+`whitegopher export USER [USER...]` writes a ZIP of the same tree format plus
+an `export.json` per user with the account's settings, shares, app passwords
+and public links, for GDPR data-export requests; secrets are blinded as
+`"[blinded]"`. Several users can be exported into one ZIP, and the CLI-only
+`-with-secrets` switch writes real credentials and tokens instead, so an
+admin can move whole accounts to another server with
+`whitegopher import transfer.zip`. See
 [data format](data-format.md#behavior-of-the-export).
 
 ## Operations

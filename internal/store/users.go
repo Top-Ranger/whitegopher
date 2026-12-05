@@ -70,6 +70,23 @@ func (s *Store) CreateUser(u User) (int64, error) {
 	return res.LastInsertId()
 }
 
+// CreateUserFull inserts a user with all profile columns set, for imports
+// that restore an account together with its settings and credentials.
+func (s *Store) CreateUserFull(u User) (int64, error) {
+	res, err := s.DB.Exec(
+		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin, default_calendar, quota_bytes, hide_freebusy, notify_invites, hide_attendees, totp_secret, totp_enabled, totp_last_step)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.Username, u.DisplayName, normEmail(u.Email), u.DigestHA1, u.PasswordHash, u.IsAdmin, u.DefaultCalendar,
+		u.QuotaBytes, u.HideFreeBusy, u.NotifyInvites, u.HideAttendees, u.TOTPSecret, u.TOTPEnabled, u.TOTPLastStep)
+	if isUnique(err) {
+		return 0, ErrExists
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
 func (s *Store) UserByName(name string) (User, error) {
 	u, err := scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, name))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -281,4 +298,32 @@ func (s *Store) UseRecoveryCode(userID int64, hash string) (bool, error) {
 func (s *Store) CountRecoveryCodes(userID int64) (n int, err error) {
 	err = s.DB.QueryRow(`SELECT count(*) FROM recovery_codes WHERE user_id = ?`, userID).Scan(&n)
 	return
+}
+
+// ListRecoveryCodeHashes returns the stored hashes of the user's recovery codes.
+func (s *Store) ListRecoveryCodeHashes(userID int64) ([]string, error) {
+	rows, err := s.DB.Query(`SELECT code_hash FROM recovery_codes WHERE user_id = ? ORDER BY code_hash`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// RestoreRecoveryCodes stores recovery-code hashes for an imported user.
+func (s *Store) RestoreRecoveryCodes(userID int64, hashes []string) error {
+	for _, h := range hashes {
+		if _, err := s.DB.Exec(`INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)`, userID, h); err != nil {
+			return err
+		}
+	}
+	return nil
 }
