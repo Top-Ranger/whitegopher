@@ -144,7 +144,7 @@ func TestAppPasswords(t *testing.T) {
 	a := &auth.Authenticator{Store: st, Realm: "R"}
 
 	token, h, err := auth.NewAppPassword()
-	if err != nil || !strings.HasPrefix(token, auth.AppPasswordPrefix) || len(token) != len("gdp-")+20+3 {
+	if err != nil || !strings.HasPrefix(token, auth.AppPasswordPrefix) || len(token) != len("gdp-")+25+4 {
 		t.Fatalf("token %q: %v", token, err)
 	}
 	if h != auth.HashAppPassword(token) || strings.Contains(h, token) {

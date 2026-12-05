@@ -59,7 +59,13 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 		sender = normAddr(org.Value)
 		for _, c := range comps {
 			for _, a := range c.Props.Values(ical.PropAttendee) {
-				if n := normAddr(a.Value); n != sender && !s.isUser(n, u) && !contains(defaults, n) {
+				n := normAddr(a.Value)
+				// A free-busy request may be addressed to the sender themself
+				// (querying one's own free-busy); other messages skip self.
+				if n == sender && first.Name != ical.CompFreeBusy {
+					continue
+				}
+				if !contains(defaults, n) {
 					defaults = append(defaults, n)
 				}
 			}

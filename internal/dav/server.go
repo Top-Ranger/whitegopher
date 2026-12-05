@@ -75,7 +75,13 @@ const defaultMaxBody = 10 << 20
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	redirect := func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, s.BasePath+"/", http.StatusMovedPermanently)
+		// Absolute Location (RFC 7231 allows relative, but clients and
+		// test suites expect the full URL).
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		http.Redirect(w, r, scheme+"://"+r.Host+s.BasePath+"/", http.StatusMovedPermanently)
 	}
 	mux.HandleFunc("GET /public/{token}", s.servePublic)
 	mux.HandleFunc("HEAD /public/{token}", s.servePublic)

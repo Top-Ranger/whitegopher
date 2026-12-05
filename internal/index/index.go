@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-ical"
 	"github.com/emersion/go-vcard"
@@ -24,11 +25,29 @@ type Parsed struct {
 	Last      sql.NullInt64
 }
 
+// utf8BOM is stripped before parsing: some clients prefix iCalendar and
+// vCard data with a byte order mark, which RFC 5545 does not allow but
+// which must not make the object invalid.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// Parse decodes iCalendar data, ignoring a leading UTF-8 BOM.
+func Parse(data []byte) (*ical.Calendar, error) {
+	return ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).Decode()
+}
+
+// ParseCard decodes a single vCard, ignoring a leading UTF-8 BOM.
+func ParseCard(data []byte) (vcard.Card, error) {
+	return vcard.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).Decode()
+}
+
 // Calendar validates an iCalendar object resource per RFC 4791 5.3.2.1
 // and returns its index data. A non-empty errInner is the precondition
 // element to report with a 403.
 func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
-	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+	if !utf8.Valid(data) {
+		return p, "<C:valid-calendar-data/>" // RFC 5545 3.1: content is UTF-8
+	}
+	cal, err := Parse(data)
 	if err != nil {
 		return p, "<C:valid-calendar-data/>"
 	}
@@ -160,7 +179,10 @@ func Span(c *ical.Component) (start, end time.Time, ok bool) {
 
 // Card validates a single vCard. Cards without UID get uri as UID.
 func Card(data []byte, uri string) (p Parsed, errInner string) {
-	dec := vcard.NewDecoder(bytes.NewReader(data))
+	if !utf8.Valid(data) {
+		return p, "<A:valid-address-data/>" // RFC 6350 3.2: content is UTF-8
+	}
+	dec := vcard.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM)))
 	card, err := dec.Decode()
 	if err != nil {
 		return p, "<A:valid-address-data/>"

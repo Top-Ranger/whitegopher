@@ -58,8 +58,9 @@ func TestWellKnown(t *testing.T) {
 	ts := newServer(t)
 	for _, p := range []string{"/.well-known/caldav", "/.well-known/caldav/", "/.well-known/carddav", "/.well-known/carddav/"} {
 		resp, _ := do(t, "GET", ts.URL+p, "", "", "", nil)
-		if resp.StatusCode != 301 || resp.Header.Get("Location") != "/dav/" {
-			t.Fatalf("%s: got %d %q", p, resp.StatusCode, resp.Header.Get("Location"))
+		want := "http://" + strings.TrimPrefix(ts.URL, "http://") + "/dav/"
+		if resp.StatusCode != 301 || resp.Header.Get("Location") != want {
+			t.Fatalf("%s: got %d %q, want %q", p, resp.StatusCode, resp.Header.Get("Location"), want)
 		}
 	}
 }

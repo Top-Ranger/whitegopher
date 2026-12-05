@@ -18,7 +18,7 @@ import (
 // textEscaper escapes an iCalendar TEXT value (RFC 5545 3.3.11).
 var textEscaper = strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`, "\r\n", `\n`, "\n", `\n`)
 
-var publicRE = regexp.MustCompile(`^(([0-9a-z]{5}\-){4}[0-9a-z]{5})(\.ics|\.vcf)?$`)
+var publicRE = regexp.MustCompile(`^([0-9a-z]{5}(?:\-[0-9a-z]{5}){4})(\.ics|\.vcf)?$`)
 
 // servePublic serves a collection by its public link (/public/<token>[.ics|.vcf]):
 // a calendar as one iCalendar feed to subscribe to, an address book as one
@@ -27,12 +27,14 @@ func (s *Server) servePublic(w http.ResponseWriter, r *http.Request) {
 	s.once.Do(s.initDefaults)
 	m := publicRE.FindStringSubmatch(r.PathValue("token"))
 	ip := s.Auth.Proxies.ClientIP(r)
-	if m == nil || !s.publicLimiter.Allowed(ip) {
-		if m != nil {
-			w.Header().Set("Retry-After", "900")
-			http.Error(w, "too many requests", http.StatusTooManyRequests)
-			return
-		}
+	if !s.publicLimiter.Allowed(ip) {
+		w.Header().Set("Retry-After", "900")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+	// Every guess counts towards the limit, even one with a malformed shape.
+	if m == nil {
+		s.publicLimiter.Fail(ip)
 		http.NotFound(w, r)
 		return
 	}
@@ -169,7 +171,7 @@ func publicCalendar(c store.Collection, objs []store.Object) []byte {
 	}
 	zones := map[string]bool{}
 	for _, o := range objs {
-		parsed, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
+		parsed, err := index.Parse(o.Data)
 		if err != nil {
 			continue
 		}

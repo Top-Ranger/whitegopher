@@ -1,7 +1,6 @@
 package dav
 
 import (
-	"bytes"
 	"errors"
 	"sort"
 	"strings"
@@ -107,7 +106,7 @@ func (spec *calDataSpec) render(data []byte) []byte {
 	if spec == nil {
 		return data
 	}
-	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+	cal, err := index.Parse(data)
 	if err != nil {
 		return data
 	}

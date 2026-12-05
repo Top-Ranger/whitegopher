@@ -58,6 +58,17 @@ func parsePropfind(r io.Reader) (propfind, error) {
 	if doc.XMLName != (xml.Name{Space: nsDAV, Local: "propfind"}) {
 		return pf, errors.New("PROPFIND body must be a DAV:propfind element")
 	}
+	// RFC 4918 9.1: allprop, propname and prop are mutually exclusive and
+	// exactly one MUST be present.
+	modes := 0
+	for _, present := range []bool{doc.AllProp != nil, doc.PropName != nil, doc.Prop != nil} {
+		if present {
+			modes++
+		}
+	}
+	if modes != 1 {
+		return pf, errors.New("propfind must contain exactly one of allprop, propname, prop")
+	}
 	pf.allProp = doc.AllProp != nil
 	pf.propName = doc.PropName != nil
 	if doc.Prop != nil {

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/emersion/go-ical"
-	"github.com/emersion/go-vcard"
 
 	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/sched"
@@ -297,7 +296,7 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 	}
 	var hits []store.Object
 	for _, o := range cands {
-		parsed, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
+		parsed, err := index.Parse(o.Data)
 		if err != nil {
 			continue
 		}
@@ -337,7 +336,7 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 	}
 	var hits []store.Object
 	for _, o := range cands {
-		card, err := vcard.NewDecoder(bytes.NewReader(o.Data)).Decode()
+		card, err := index.ParseCard(o.Data)
 		if err != nil {
 			continue
 		}

@@ -1,6 +1,7 @@
 package dav_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -91,10 +92,14 @@ func TestPublicLinks(t *testing.T) {
 	st, _, _ = get("/public/" + tok2 + ".ics")
 	expect(t, st, 404, "")
 
-	// Guessing is slowed down.
+	// Guessing is slowed down; every guess counts, even malformed shapes.
 	limited := false
 	for i := 0; i < 40 && !limited; i++ {
-		st, _, _ = get("/public/" + strings.Repeat("b", 31) + string(rune('a'+i%6)) + ".ics")
+		guess := fmt.Sprintf("bbbbb-bbbbb-bbbbb-bbbbb-b%04x", i)
+		if i%2 == 0 {
+			guess = "not-a-token"
+		}
+		st, _, _ = get("/public/" + guess + ".ics")
 		limited = st == 429
 	}
 	if !limited {
@@ -153,7 +158,8 @@ func TestPublicFeedCache(t *testing.T) {
 	expect(t, st, 201, body)
 	st, feed, _ = anon.req("GET", "/public/"+tok+".ics", "")
 	expect(t, st, 200, feed)
-	has(t, unfold(feed), "SUMMARY:one", "SUMMARY:two")
+	// The direct DB edit above is real data: the re-render picks it up.
+	has(t, unfold(feed), "SUMMARY:changed", "SUMMARY:two")
 	if cacheRows() != 1 {
 		t.Fatal("cache did not replace the outdated rendering")
 	}

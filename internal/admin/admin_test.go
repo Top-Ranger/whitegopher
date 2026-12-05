@@ -301,7 +301,7 @@ func TestUserManagement(t *testing.T) {
 	status(t, resp, 422, b)
 	resp, b = e.post(bc, "/admin/account/app-passwords", "name", "Phone")
 	status(t, resp, 200, b)
-	m := regexp.MustCompile(`gdp-[a-z2-7]{5}(-[a-z2-7]{5}){3}`).FindString(b)
+	m := regexp.MustCompile(`gdp-[a-z2-7]{5}(-[a-z2-7]{5}){4}`).FindString(b)
 	if m == "" {
 		t.Fatalf("no token shown: %s", b)
 	}
