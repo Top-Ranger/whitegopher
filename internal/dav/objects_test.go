@@ -219,7 +219,7 @@ func TestPutAndDepthStrictness(t *testing.T) {
 	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/strict/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><x:dead xmlns:x="http://example.com/ns/">x</x:dead></d:prop></d:set></c:mkcalendar>`)
 	expect(t, st, 207, b)
 	has(t, b, "403 Forbidden", "dead")
-	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/", `<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`, "Depth", "1")
+	_, b, _ = c.req("PROPFIND", "/dav/calendars/alice/", `<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`, "Depth", "1")
 	lacks(t, b, "strict")
 
 	// PROPPATCH body must be a DAV:propertyupdate element.

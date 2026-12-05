@@ -370,7 +370,12 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		case !scheduling:
 			cond.KeepScheduleTag = false
 		case oldData == nil || prev.ScheduleTag == "" || significant:
-			o.ScheduleTag = sched.NewScheduleTag()
+			tag, terr := sched.NewScheduleTag()
+			if terr != nil {
+				s.fail(w, r, terr)
+				return
+			}
+			o.ScheduleTag = tag
 			cond.KeepScheduleTag = false
 		}
 	}

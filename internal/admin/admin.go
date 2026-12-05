@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -253,18 +254,28 @@ func hashToken(tok string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func randomHex(n int) string {
+// randomHex returns n random bytes hex-encoded. A failure of the system
+// RNG is returned as an error: tokens must never be generated from a
+// broken source, so callers fail the operation instead.
+func randomHex(n int) (string, error) {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
-		panic(err)
+		return "", fmt.Errorf("admin: crypto/rand failure: %w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.User) error {
-	tok := randomHex(32)
+	tok, err := randomHex(32)
+	if err != nil {
+		return err
+	}
+	csrf, err := randomHex(16)
+	if err != nil {
+		return err
+	}
 	exp := time.Now().Add(sessionLifetime)
-	if err := s.Store.CreateSession(store.Session{TokenHash: hashToken(tok), UserID: u.ID, CSRF: randomHex(16), ExpiresAt: exp}); err != nil {
+	if err := s.Store.CreateSession(store.Session{TokenHash: hashToken(tok), UserID: u.ID, CSRF: csrf, ExpiresAt: exp}); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{

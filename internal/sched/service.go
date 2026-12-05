@@ -554,11 +554,15 @@ func (s *Service) putRaw(c store.Collection, uri, uid, component string, data []
 // invitation, cancellation or reply was applied), which gives it a new
 // Schedule-Tag.
 func (s *Service) putScheduled(c store.Collection, uri, uid, component string, data []byte) error {
-	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, ScheduleTag: NewScheduleTag()}
+	tag, err := NewScheduleTag()
+	if err != nil {
+		return err
+	}
+	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, ScheduleTag: tag}
 	if p, bad := index.Calendar(data, strings.Split(c.Components, ",")); bad == "" {
 		o.FirstOcc, o.LastOcc = p.First, p.Last
 	}
-	_, err := s.Store.PutObject(o, store.PutCond{AllowDupUID: true})
+	_, err = s.Store.PutObject(o, store.PutCond{AllowDupUID: true})
 	return err
 }
 

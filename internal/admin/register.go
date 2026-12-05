@@ -60,7 +60,11 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request, sess *sess
 		notFound(w)
 		return
 	}
-	token := randomHex(32)
+	token, err := randomHex(32)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	if err := s.Store.CreateSignupInvite(sess.User.ID, hashToken(token), time.Now().Add(inviteLifetime)); err != nil {
 		s.fail(w, err)
 		return

@@ -26,7 +26,7 @@ Contents: [requirements](#requirements) · [build](#1-build-and-install) ·
 - A DNS name and a reverse proxy with a TLS certificate (Caddy gets one
   automatically). Calendar and contact clients send passwords with every
   request: **never expose White Gopher over plain HTTP.**
-- To build: Go 1.26 or newer. (Or build elsewhere and copy the binary.)
+- To build: Go 1.27 or newer. (Or build elsewhere and copy the binary.)
 
 ## 1. Build and install
 

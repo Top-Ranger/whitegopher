@@ -274,7 +274,7 @@ func TestUserManagement(t *testing.T) {
 	status(t, resp, 422, b)
 	resp, b = e.post(bc, "/admin/account/password", "current", "bobs-password", "password", "new-password1", "password2", "new-password1")
 	status(t, resp, 303, b)
-	resp, b = e.do(bc, "GET", "/admin/", nil)
+	resp, _ = e.do(bc, "GET", "/admin/", nil)
 	if resp.Header.Get("Location") != "/admin/login" {
 		t.Fatal("session survived password change")
 	}

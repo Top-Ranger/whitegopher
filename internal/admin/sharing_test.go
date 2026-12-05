@@ -28,7 +28,7 @@ func TestShareInvitationInAdminUI(t *testing.T) {
 
 	resp, b := e.post(ac, collURL+"/shares", "username", "bob", "access", "readwrite")
 	status(t, resp, 303, b)
-	resp, b = e.do(ac, "GET", collURL, nil)
+	_, b = e.do(ac, "GET", collURL, nil)
 	contains(t, b, "waiting for them to accept")
 
 	// Bob sees an invitation, not a shared calendar.
@@ -51,12 +51,12 @@ func TestShareInvitationInAdminUI(t *testing.T) {
 
 	resp, b = e.post(bc, "/admin/invites/"+id+"/accept")
 	status(t, resp, 303, b)
-	resp, b = e.do(bc, "GET", "/admin/", nil)
+	_, b = e.do(bc, "GET", "/admin/", nil)
 	contains(t, b, "Shared with you")
 	if strings.Contains(b, "Invitations") {
 		t.Fatal("answered invitation still listed")
 	}
-	resp, b = e.do(ac, "GET", collURL, nil)
+	_, b = e.do(ac, "GET", collURL, nil)
 	if strings.Contains(b, "waiting for them to accept") {
 		t.Fatal("owner still sees the share as waiting")
 	}
@@ -69,11 +69,11 @@ func TestShareInvitationInAdminUI(t *testing.T) {
 	sh, _ = e.st.ShareFor(cid, bobID)
 	resp, b = e.post(bc, "/admin/invites/"+strconv.FormatInt(sh.ID, 10)+"/decline")
 	status(t, resp, 303, b)
-	resp, b = e.do(bc, "GET", "/admin/", nil)
+	_, b = e.do(bc, "GET", "/admin/", nil)
 	if strings.Contains(b, "Shared with you") || strings.Contains(b, "Invitations") {
 		t.Fatalf("declined share still shown:\n%s", b)
 	}
-	resp, b = e.do(ac, "GET", collURL, nil)
+	_, b = e.do(ac, "GET", collURL, nil)
 	contains(t, b, "declined")
 }
 
@@ -93,9 +93,9 @@ func TestPublicLinkInAdminUI(t *testing.T) {
 	_ = bobID
 	collURL := "/admin/collections/" + strconv.FormatInt(cid, 10)
 
-	resp, b := e.do(ac, "GET", collURL, nil)
+	_, b := e.do(ac, "GET", collURL, nil)
 	contains(t, b, "Create public link")
-	resp, b = e.post(bc, collURL+"/public")
+	resp, b := e.post(bc, collURL+"/public")
 	status(t, resp, 404, b) // not bob's calendar
 	if _, err := e.st.PublicLink(cid); err == nil {
 		t.Fatal("bob created a link for alice's calendar")
@@ -107,7 +107,7 @@ func TestPublicLinkInAdminUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, b = e.do(ac, "GET", collURL, nil)
+	_, b = e.do(ac, "GET", collURL, nil)
 	contains(t, b, "/public/"+tok+".ics")
 
 	// The link works without a login, through the same server.
@@ -128,6 +128,6 @@ func TestPublicLinkInAdminUI(t *testing.T) {
 	if _, err := e.st.PublicLink(cid); err == nil {
 		t.Fatal("link not removed")
 	}
-	resp, b = e.do(ac, "GET", collURL, nil)
+	_, b = e.do(ac, "GET", collURL, nil)
 	contains(t, b, "Create public link")
 }

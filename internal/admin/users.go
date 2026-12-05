@@ -165,9 +165,9 @@ func (s *Server) changeOwnPassword(w http.ResponseWriter, r *http.Request, sess 
 	ip := s.clientIP(r)
 	redo := func(msg string) { s.accountPage(w, r, sess, http.StatusUnprocessableEntity, msg) }
 	if !s.Limiter.Allowed(ip) {
-			// Throw user out, they try to brute force
-			s.logout(w, r, sess)
-			return
+		// Throw user out, they try to brute force
+		s.logout(w, r, sess)
+		return
 	}
 	if _, ok := s.Auth.Verify(sess.User.Username, r.PostFormValue("current")); !ok {
 		s.Limiter.Fail(ip)
