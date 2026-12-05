@@ -767,7 +767,9 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 	for _, ch := range changes {
 		target, ok := s.sched().Lookup(strings.TrimSpace(ch.href))
 		if !ok || target.ID == u.ID {
-			http.Error(w, "unknown or invalid sharee: "+strings.TrimSpace(ch.href), http.StatusBadRequest)
+			// One generic answer: neither the message nor the status may
+			// confirm which principal names exist.
+			http.Error(w, "invalid sharee", http.StatusBadRequest)
 			return
 		}
 		todo = append(todo, resolved{target, ch.access})
