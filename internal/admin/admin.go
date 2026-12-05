@@ -50,9 +50,13 @@ type Server struct {
 	Limiter *netx.Limiter
 	// Mailer and BaseURL (the public address of this server, e.g.
 	// "https://cal.example.com") enable password reset by email; without both
-	// the feature is off.
+	// the feature is off. BaseURL is also the only source for absolute links
+	// and redirects; the Host header is never trusted.
 	Mailer  TextMailer
 	BaseURL string
+	// SetupToken guards first-run setup (/admin/setup) while no users exist.
+	// Empty disables the setup endpoint.
+	SetupToken string
 	// Invites says who may create invite links: "admin" (default, also for
 	// ""), "everyone" or "off".
 	Invites string
@@ -69,8 +73,9 @@ type Server struct {
 
 	pages map[string]*template.Template
 	// codeLimiter slows guessing of second-factor codes once the password is
-	// known, per account.
+	// known, per account; acctLimiter does the same for wrong passwords.
 	codeLimiter *netx.Limiter
+	acctLimiter *netx.Limiter
 	// resetLimiter bounds reset requests per client address, userResetLimiter
 	// per account (so nobody's inbox can be flooded).
 	resetLimiter, userResetLimiter *netx.Limiter
@@ -126,6 +131,7 @@ func (s *Server) init() error {
 		s.Sharing = &sharing.Service{Store: s.Store, BasePath: s.DAVPath}
 	}
 	s.codeLimiter = netx.NewLimiter(5, 15*time.Minute)
+	s.acctLimiter = netx.NewLimiter(10, 15*time.Minute)
 	s.resetLimiter = netx.NewLimiter(10, time.Hour)
 	s.userResetLimiter = netx.NewLimiter(3, time.Hour)
 	s.registerLimiter = netx.NewLimiter(20, time.Hour)
@@ -280,9 +286,16 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.Us
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: tok, Path: "/admin/", Expires: exp,
-		HttpOnly: true, Secure: s.proxies().IsHTTPS(r), SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: s.proxies().IsHTTPS(r) || s.httpsConfigured(), SameSite: http.SameSiteLaxMode,
 	})
 	return nil
+}
+
+// httpsConfigured reports whether the configured public URL is https, in
+// which case the session cookie is always marked Secure even when the
+// trusted-proxy headers are missing or misconfigured.
+func (s *Server) httpsConfigured() bool {
+	return strings.HasPrefix(strings.ToLower(s.BaseURL), "https://")
 }
 
 func (s *Server) currentSession(r *http.Request) (*session, bool) {
@@ -338,25 +351,20 @@ func (s *Server) adminOnly(h handler) http.HandlerFunc {
 
 // --- rendering ------------------------------------------------------------
 
-// origin is the public scheme://host of this server: the configured BaseURL,
-// else what the request came in on.
-func (s *Server) origin(r *http.Request) string {
-	if s.BaseURL != "" {
-		return strings.TrimRight(s.BaseURL, "/")
-	}
-	scheme := "http"
-	if s.proxies().IsHTTPS(r) {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
+// origin is the configured public origin of this server, or "" when none is
+// set — callers then build relative links. The request's Host header is
+// never used.
+func (s *Server) origin() string {
+	return strings.TrimRight(s.BaseURL, "/")
 }
 
-func (s *Server) davURL(r *http.Request) string {
-	scheme := "http"
-	if s.proxies().IsHTTPS(r) {
-		scheme = "https"
+// davURL is the public DAV tree URL, absolute when BaseURL is set, else the
+// relative path.
+func (s *Server) davURL() string {
+	if s.BaseURL != "" {
+		return strings.TrimRight(s.BaseURL, "/") + s.DAVPath + "/"
 	}
-	return scheme + "://" + r.Host + s.DAVPath + "/"
+	return s.DAVPath + "/"
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, status int, p page) {
@@ -366,7 +374,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, sta
 	if p.Flash == "" {
 		p.Flash = flashes[r.URL.Query().Get("ok")]
 	}
-	p.DAVURL = s.davURL(r)
+	p.DAVURL = s.davURL()
 	p.CanReset = s.resetEnabled()
 	p.CanInvite = s.mayInvite(p.User)
 	p.LegalNotice = s.LegalNotice

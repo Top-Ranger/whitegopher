@@ -56,12 +56,22 @@ func do(t *testing.T, method, url, user, pass, body string, hdr map[string]strin
 
 func TestWellKnown(t *testing.T) {
 	ts := newServer(t)
+	// Without a configured BaseURL the redirect is relative; the Host
+	// header is never trusted.
 	for _, p := range []string{"/.well-known/caldav", "/.well-known/caldav/", "/.well-known/carddav", "/.well-known/carddav/"} {
 		resp, _ := do(t, "GET", ts.URL+p, "", "", "", nil)
-		want := "http://" + strings.TrimPrefix(ts.URL, "http://") + "/dav/"
-		if resp.StatusCode != 301 || resp.Header.Get("Location") != want {
-			t.Fatalf("%s: got %d %q, want %q", p, resp.StatusCode, resp.Header.Get("Location"), want)
+		if resp.StatusCode != 301 || resp.Header.Get("Location") != "/dav/" {
+			t.Fatalf("%s: got %d %q, want 301 %q", p, resp.StatusCode, resp.Header.Get("Location"), "/dav/")
 		}
+	}
+	// With a configured BaseURL the redirect is absolute and built from it.
+	st := storetest.New(t)
+	s := &dav.Server{Store: st, Auth: &auth.Authenticator{Store: st, Realm: "R"}, BasePath: "/dav", BaseURL: "https://cal.example.com"}
+	ts2 := httptest.NewServer(s.Handler())
+	t.Cleanup(ts2.Close)
+	resp, _ := do(t, "GET", ts2.URL+"/.well-known/caldav", "", "", "", nil)
+	if resp.StatusCode != 301 || resp.Header.Get("Location") != "https://cal.example.com/dav/" {
+		t.Fatalf("got %d %q, want 301 %q", resp.StatusCode, resp.Header.Get("Location"), "https://cal.example.com/dav/")
 	}
 }
 

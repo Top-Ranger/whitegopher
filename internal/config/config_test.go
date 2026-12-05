@@ -37,9 +37,10 @@ func TestLoadDefaultsAndFile(t *testing.T) {
 func TestApplyEnv(t *testing.T) {
 	t.Setenv(DSNEnv, "u:p@tcp(127.0.0.1:3306)/db")
 	t.Setenv(SMTPPasswordEnv, "secret")
+	t.Setenv(SetupTokenEnv, "abcde-fghij-klmno-pqrst-uvwxy")
 	c := Default()
 	c.ApplyEnv()
-	if c.DB.DSN != "u:p@tcp(127.0.0.1:3306)/db" || c.SMTP.Password != "secret" {
+	if c.DB.DSN != "u:p@tcp(127.0.0.1:3306)/db" || c.SMTP.Password != "secret" || c.Admin.SetupToken != "abcde-fghij-klmno-pqrst-uvwxy" {
 		t.Fatalf("env not applied: %+v", c.DB)
 	}
 }

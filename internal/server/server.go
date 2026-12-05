@@ -33,7 +33,8 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 		return err
 	}
 	limiter := netx.NewLimiter(cfg.LoginLimit.Failures, cfg.LoginLimit.Window)
-	authn := &auth.Authenticator{Store: st, Realm: cfg.Realm, Proxies: netx.Proxies(proxies), Limiter: limiter}
+	acctLimiter := netx.NewLimiter(cfg.LoginLimit.Failures, cfg.LoginLimit.Window)
+	authn := &auth.Authenticator{Store: st, Realm: cfg.Realm, Proxies: netx.Proxies(proxies), Limiter: limiter, AccountLimiter: acctLimiter}
 	var mailer sched.Mailer
 	var textMailer admin.TextMailer
 	if cfg.SMTP.Host != "" {
@@ -43,7 +44,7 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 	shares := &sharing.Service{Store: st, BasePath: basePath, RequireAccept: cfg.Sharing.RequireAccept}
 	schedSvc := sched.New(st, basePath, mailer)
 	schedSvc.HideAttendeesDefault, schedSvc.HideAttendeesForce = cfg.Scheduling.HideAttendees, cfg.Scheduling.ForceHideAttendees
-	davSrv := &dav.Server{Store: st, Auth: authn, BasePath: basePath, Sharing: shares, MaxBody: cfg.Limits.MaxRequestMiB << 20, DefaultQuota: cfg.Limits.DefaultQuotaMiB << 20, Sched: schedSvc}
+	davSrv := &dav.Server{Store: st, Auth: authn, BasePath: basePath, BaseURL: cfg.Admin.BaseURL, Sharing: shares, MaxBody: cfg.Limits.MaxRequestMiB << 20, DefaultQuota: cfg.Limits.DefaultQuotaMiB << 20, Sched: schedSvc}
 
 	mux := http.NewServeMux()
 	mux.Handle("/", davSrv.Handler())
@@ -58,7 +59,21 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 		io.WriteString(w, "ok\n")
 	})
 	if cfg.Admin.Enabled {
-		ui, err := (&admin.Server{Store: st, Auth: authn, DAVPath: basePath, TrustedProxies: netx.Proxies(proxies), Limiter: limiter, Mailer: textMailer, BaseURL: cfg.Admin.BaseURL, Invites: cfg.Admin.Invites, Sharing: shares,
+		setupToken := cfg.Admin.SetupToken
+		if setupToken == "" {
+			// First run: hand out a one-time setup token in the log, so the
+			// first administrator cannot be claimed by whoever reaches the
+			// setup page first.
+			if n, err := st.CountUsers(); err != nil {
+				return err
+			} else if n == 0 {
+				if setupToken, err = store.GetSecureString(); err != nil {
+					return err
+				}
+				slog.Info("no users yet: create the first administrator at /admin/setup with this token (or set WHITEGOPHER_SETUP_TOKEN)", "setup_token", setupToken)
+			}
+		}
+		ui, err := (&admin.Server{Store: st, Auth: authn, DAVPath: basePath, TrustedProxies: netx.Proxies(proxies), Limiter: limiter, Mailer: textMailer, BaseURL: cfg.Admin.BaseURL, SetupToken: setupToken, Invites: cfg.Admin.Invites, Sharing: shares,
 			HideAttendeesDefault: cfg.Scheduling.HideAttendees, HideAttendeesForce: cfg.Scheduling.ForceHideAttendees, LegalNotice: cfg.Admin.LegalNotice, PrivacyPolicy: cfg.Admin.PrivacyPolicy}).Handler()
 		if err != nil {
 			return err

@@ -73,9 +73,12 @@ type Authenticator struct {
 	Realm string
 	// Proxies and Limiter are optional. Proxies decide which X-Forwarded-For
 	// is believed when attributing failed logins; Limiter throttles them per
-	// client address.
-	Proxies netx.Proxies
-	Limiter *netx.Limiter
+	// client address. AccountLimiter throttles failed passwords per account,
+	// so rotating addresses (or a shared address logging in) cannot reset
+	// the count for one account.
+	Proxies        netx.Proxies
+	Limiter        *netx.Limiter
+	AccountLimiter *netx.Limiter
 }
 
 // Verify checks a password. Accounts that only have an imported HA1 are
@@ -193,6 +196,13 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if name, pass, ok := r.BasicAuth(); ok {
+			if !a.AccountLimiter.Allowed(name) {
+				slog.Warn("login blocked", "via", "dav", "user", name, "ip", ip)
+				obs.LoginsBlocked.Inc()
+				w.Header().Set("Retry-After", "900")
+				http.Error(w, "too many failed login attempts for this account", http.StatusTooManyRequests)
+				return
+			}
 			u, good := a.VerifyDAV(name, pass)
 			if good {
 				a.Limiter.Reset(ip)
@@ -201,6 +211,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 				return
 			}
 			a.Limiter.Fail(ip)
+			a.AccountLimiter.Fail(name)
 			obs.LoginFailures.Inc()
 			slog.Warn("login failed", "via", "dav", "user", name, "ip", ip)
 		}

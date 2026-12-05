@@ -31,6 +31,7 @@ db:
 admin:
   enabled: true          # serve the web UI under /admin/
   base_url: ""           # public URL, e.g. "https://cal.example.com"; with smtp, enables password reset by email
+  setup_token: ""        # token for first-run setup (/admin/setup); empty = WHITEGOPHER_SETUP_TOKEN, else generated and logged at startup
   invites: admin         # who may create self-registration invite links: admin, everyone or off
   legal_notice: ""       # URL to a web page containing a legal notice. Might be empty
   privacy_policy: ""     # URL to a web page containing a privacy policy. Might be empty
@@ -91,18 +92,26 @@ smtp:                    # optional iMIP email for attendees without an account
   cookie flag. If your
   proxy is on another host, add its address; if it is missing, all users appear
   to come from the proxy and share one rate limit.
-- **`admin.base_url`** is only used to build links (password-reset emails; the
-  `Host` header is never trusted for those). Password reset by email is on
-  when both `smtp` and `admin.base_url` are set; users need an email address on
-  their account. Invite links also use `admin.base_url` when set, so set it to
-  the public address whenever the server runs behind a proxy.
+- **`admin.base_url`** is only used to build links and redirects (password-reset
+  emails, invite links, the DAV well-known redirect); the `Host` header is never
+  trusted for those — without `base_url` they are relative. Password reset by
+  email is on when both `smtp` and `admin.base_url` are set; users need an email
+  address on their account. Set `base_url` to the public address whenever the
+  server runs behind a proxy. An `https` `base_url` also marks session cookies
+  `Secure` regardless of proxy headers.
+- **`admin.setup_token`** (or `WHITEGOPHER_SETUP_TOKEN`) guards the first-run
+  setup page `/admin/setup`: while no users exist, the first administrator can
+  only be created with this token. When neither is set and the users table is
+  empty at startup, a random token is generated and written to the log once.
+  Once a user exists, setup is closed. Prefer creating the first admin with
+  `whitegopher useradd` on an Internet-facing host.
 - **`admin.invites`** controls invite links, which let one person register
   their own (non-admin) account. `admin` (default): only administrators can
   create them; `everyone`: any user can; `off`: the feature and its
   `/admin/register` page are disabled. Links are single-use, unguessable
   (256 random bits, stored hashed), expire after 7 days and are shown only
   once; creators can revoke open ones under **Invites**. The link is built from
-  `admin.base_url` if set, else from the request.
+  `admin.base_url` if set, else it is relative.
 - **`log.access`** writes one line per request (method, path without query,
   status, bytes, duration in ms, client address, user). `/healthz` is left out.
   Passwords and request bodies are never logged.

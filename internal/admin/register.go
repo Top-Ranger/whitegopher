@@ -70,7 +70,7 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request, sess *sess
 		return
 	}
 	slog.Info("invite created", "user", sess.User.Username)
-	s.invitesPageWith(w, r, sess, s.origin(r)+"/admin/register?token="+url.QueryEscape(token))
+	s.invitesPageWith(w, r, sess, s.origin()+"/admin/register?token="+url.QueryEscape(token))
 }
 
 func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request, sess *session) {

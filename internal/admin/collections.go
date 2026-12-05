@@ -220,11 +220,11 @@ func (s *Server) collectionPage(w http.ResponseWriter, r *http.Request, c store.
 		if c.Kind == store.KindAddressBook {
 			ext = ".vcf"
 		}
-		publicURL = s.origin(r) + "/public/" + tok + ext
+		publicURL = s.origin() + "/public/" + tok + ext
 	}
 	data := collectionData{
 		collView:  collView{Collection: c, Count: n, IsCal: c.Kind == store.KindCalendar},
-		URL:       s.davURL(r) + area + "/" + sess.User.Username + "/" + c.Slug + "/",
+		URL:       s.davURL() + area + "/" + sess.User.Username + "/" + c.Slug + "/",
 		Sharees:   sharees,
 		PublicURL: publicURL,
 	}

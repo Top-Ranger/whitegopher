@@ -22,6 +22,10 @@ type Server struct {
 	Store    *store.Store
 	Auth     *auth.Authenticator
 	BasePath string // e.g. "/dav", no trailing slash
+	// BaseURL is the public origin of this server (e.g.
+	// "https://cal.example.com"), used for the absolute redirect Location.
+	// Empty means a relative redirect; the Host header is never trusted.
+	BaseURL string
 	// Sched performs scheduling; if nil, a service without email delivery
 	// is created on first use.
 	Sched *sched.Service
@@ -75,13 +79,13 @@ const defaultMaxBody = 10 << 20
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	redirect := func(w http.ResponseWriter, r *http.Request) {
-		// Absolute Location (RFC 7231 allows relative, but clients and
-		// test suites expect the full URL).
-		scheme := "http"
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-			scheme = "https"
+		// Built from the configured public URL only; without one the
+		// Location is relative (RFC 7231 allows both).
+		loc := s.BasePath + "/"
+		if s.BaseURL != "" {
+			loc = strings.TrimRight(s.BaseURL, "/") + loc
 		}
-		http.Redirect(w, r, scheme+"://"+r.Host+s.BasePath+"/", http.StatusMovedPermanently)
+		http.Redirect(w, r, loc, http.StatusMovedPermanently)
 	}
 	mux.HandleFunc("GET /public/{token}", s.servePublic)
 	mux.HandleFunc("HEAD /public/{token}", s.servePublic)

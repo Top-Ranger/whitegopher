@@ -83,9 +83,11 @@ Full option list: [configuration.md](configuration.md).
 
 ## 4. Create the first administrator
 
-The web UI's setup page creates the first administrator for whoever reaches it
-first. On an Internet-facing host, create the account from the command line
-**before** starting the service or opening the proxy:
+The web UI's setup page creates the first administrator, but only with a setup
+token: set `WHITEGOPHER_SETUP_TOKEN` in the environment file, or read the
+randomly generated token from the service log at first start. On an
+Internet-facing host, the safer option is to create the account from the
+command line **before** starting the service or opening the proxy:
 
 ```sh
 sudo systemd-run --pty --wait --collect --uid=whitegopher --property=EnvironmentFile=/etc/whitegopher/whitegopher.env \

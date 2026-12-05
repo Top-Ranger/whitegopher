@@ -35,7 +35,7 @@ func newEnvOpts(t *testing.T, requireAccept bool) *env {
 	st := storetest.New(t)
 	a := &auth.Authenticator{Store: st, Realm: "R"}
 	shares := &sharing.Service{Store: st, BasePath: "/dav", RequireAccept: requireAccept}
-	ui, err := (&admin.Server{Store: st, Auth: a, DAVPath: "/dav", Sharing: shares}).Handler()
+	ui, err := (&admin.Server{Store: st, Auth: a, DAVPath: "/dav", Sharing: shares, SetupToken: "test-setup-token"}).Handler()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +121,20 @@ func TestSetupLoginAndCollections(t *testing.T) {
 	if resp.Header.Get("Location") != "/admin/setup" {
 		t.Fatal(resp.Header.Get("Location"))
 	}
-	resp, b = e.do(c, "POST", "/admin/setup", url.Values{"username": {"root"}, "password": {"short"}, "password2": {"short"}})
-	status(t, resp, 422, b)
+	// A wrong or missing setup token is refused and creates nothing.
 	resp, b = e.do(c, "POST", "/admin/setup", url.Values{"username": {"root"}, "password": {"hunter2hunter2"}, "password2": {"hunter2hunter2"}})
+	status(t, resp, 403, b)
+	resp, b = e.do(c, "POST", "/admin/setup", url.Values{"token": {"wrong"}, "username": {"root"}, "password": {"hunter2hunter2"}, "password2": {"hunter2hunter2"}})
+	status(t, resp, 403, b)
+	if _, err := e.st.UserByName("root"); err == nil {
+		t.Fatal("setup without a valid token created a user")
+	}
+	resp, b = e.do(c, "POST", "/admin/setup", url.Values{"token": {"test-setup-token"}, "username": {"root"}, "password": {"short"}, "password2": {"short"}})
+	status(t, resp, 422, b)
+	resp, b = e.do(c, "POST", "/admin/setup", url.Values{"token": {"test-setup-token"}, "username": {"root"}, "password": {"hunter2hunter2"}, "password2": {"hunter2hunter2"}})
 	status(t, resp, 303, b)
 	// Setup is closed once a user exists.
-	resp, b = e.do(newClient(), "POST", "/admin/setup", url.Values{"username": {"evil"}, "password": {"hunter2hunter2"}, "password2": {"hunter2hunter2"}})
+	resp, b = e.do(newClient(), "POST", "/admin/setup", url.Values{"token": {"test-setup-token"}, "username": {"evil"}, "password": {"hunter2hunter2"}, "password2": {"hunter2hunter2"}})
 	status(t, resp, 303, b)
 	if _, err := e.st.UserByName("evil"); err == nil {
 		t.Fatal("second setup created a user")
@@ -135,7 +143,7 @@ func TestSetupLoginAndCollections(t *testing.T) {
 	// Logged in after setup.
 	resp, b = e.do(c, "GET", "/admin/", nil)
 	status(t, resp, 200, b)
-	contains(t, b, "No calendars yet", "http://127.0.0.1")
+	contains(t, b, "No calendars yet", "/dav/")
 
 	// Create a calendar and an address book, then use them over DAV.
 	resp, b = e.post(c, "/admin/collections", "kind", "calendar", "name", "Work Stuff", "color", "#ff0000", "comp_VEVENT", "1")

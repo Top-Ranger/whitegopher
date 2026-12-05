@@ -124,8 +124,13 @@ type Admin struct {
 	Enabled bool `yaml:"enabled"`
 	// BaseURL is the public address of this server, e.g.
 	// "https://cal.example.com". With smtp configured it enables password
-	// reset by email (links in the message point here).
+	// reset by email (links in the message point here). Redirects and links
+	// are built from it; the Host header is never trusted.
 	BaseURL string `yaml:"base_url"`
+	// SetupToken guards first-run setup (/admin/setup) while no users exist.
+	// Empty means: generate one at startup and log it, unless users already
+	// exist. It may also come from WHITEGOPHER_SETUP_TOKEN.
+	SetupToken string `yaml:"setup_token"`
 	// Invites says who may create single-use invite links that let people
 	// register themselves: "admin" (default), "everyone" (any user) or "off".
 	Invites string `yaml:"invites"`
@@ -182,6 +187,7 @@ func Load(path string) (Config, error) {
 const (
 	DSNEnv          = "WHITEGOPHER_DB_DSN"
 	SMTPPasswordEnv = "WHITEGOPHER_SMTP_PASSWORD"
+	SetupTokenEnv   = "WHITEGOPHER_SETUP_TOKEN"
 )
 
 // ApplyEnv applies environment overrides.
@@ -191,6 +197,9 @@ func (c *Config) ApplyEnv() {
 	}
 	if v := os.Getenv(SMTPPasswordEnv); v != "" {
 		c.SMTP.Password = v
+	}
+	if v := os.Getenv(SetupTokenEnv); v != "" {
+		c.Admin.SetupToken = v
 	}
 }
 
