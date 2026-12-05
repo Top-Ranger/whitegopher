@@ -448,3 +448,19 @@ func TestReplyToSingleInstanceCreatesOverride(t *testing.T) {
 	// The override sits at the second occurrence and keeps its length.
 	has(t, over, "DTSTART:20260317T100000Z", "DTEND:20260317T110000Z")
 }
+
+// A VFREEBUSY REQUEST addressed to the sender themself (no Recipient header)
+// is answered with their own free-busy, per RFC 6638.
+func TestSelfFreeBusyOutbox(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a := e.alice
+	st, body, _ := a.req("PUT", "/dav/calendars/alice/main/busy.ics", invite("busy", "Busy", "0", ""))
+	expect(t, st, 201, body)
+	req := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VFREEBUSY\r\nUID:selfq\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"DTSTART:20260310T000000Z\r\nDTEND:20260311T000000Z\r\nORGANIZER:mailto:alice@example.com\r\n" +
+		"ATTENDEE:mailto:alice@example.com\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+	st, body, _ = a.req("POST", "/dav/calendars/alice/outbox/", req, "Content-Type", "text/calendar")
+	expect(t, st, 200, body)
+	body = unfold(body)
+	has(t, body, "schedule-response", "<D:href>mailto:alice@example.com</D:href>", "2.0;Success", "FREEBUSY")
+}

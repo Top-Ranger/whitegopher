@@ -232,3 +232,22 @@ func TestPutAndDepthStrictness(t *testing.T) {
 		t.Fatalf("DAV header advertises unsupported classes: %q", d)
 	}
 }
+
+// RFC 5545 3.1 / RFC 6350 3.2: object data must be UTF-8; a leading BOM is
+// tolerated.
+func TestPutEncoding(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/enc/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop></d:set></c:mkcalendar>`)
+
+	bom := "\xef\xbb\xbf" + ics
+	st, b, _ := c.req("PUT", "/dav/calendars/alice/enc/bom.ics", bom, "Content-Type", "text/calendar")
+	expect(t, st, 201, b)
+	st, got, _ := c.req("GET", "/dav/calendars/alice/enc/bom.ics", "")
+	expect(t, st, 200, got)
+	has(t, got, "SUMMARY:Hi")
+
+	nonUTF8 := strings.Replace(ics, "SUMMARY:Hi", "SUMMARY:caf\xe9", 1)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/enc/bad.ics", nonUTF8, "Content-Type", "text/calendar")
+	expect(t, st, 403, b)
+	has(t, b, "valid-calendar-data")
+}
