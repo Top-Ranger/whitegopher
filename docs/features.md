@@ -23,7 +23,9 @@ work is in [roadmap.md](roadmap.md); options are in
 
 Limits: no `Depth: infinity` (an explicit one gets `403 propfind-finite-depth`; a
 missing `Depth` header is treated as 0, not as RFC 4918's infinity, and any
-other value than 0/1/infinity gets `400`); only the
+other value than 0/1/infinity gets `400`; a `PROPFIND` body that does not
+contain exactly one of `allprop`/`propname`/`prop` gets `400` (RFC 4918 §9.1);
+only the
 properties listed here are stored, so arbitrary dead properties set with
 `PROPPATCH` — or with `MKCOL`/`MKCALENDAR`, which then fail with `403` in a `207`
 and create nothing — are refused; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
@@ -70,7 +72,9 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   checked; anything else gets `403 supported-calendar-data` /
   `supported-address-data`. Objects are validated on `PUT`
   (iCalendar 2.0, vCard 2.1/3.0/4.0, one UID per object, allowed component
-  types) with UID-conflict detection (`no-uid-conflict`), `If-Match` /
+  types; UTF-8 required — RFC 5545 §3.1 / RFC 6350 §3.2 — with a leading BOM
+  tolerated, otherwise `403 valid-calendar-data` / `valid-address-data`)
+  with UID-conflict detection (`no-uid-conflict`), `If-Match` /
   `If-None-Match` and ETags. `If-Match` is
   compared strongly and checked atomically with the write (`412` on mismatch);
   `If-None-Match` uses weak comparison and also covers explicit ETag lists
@@ -311,9 +315,9 @@ CalConnect caldavtester suite):
   unparseable or wrong-component data.
 - **`sync-collection` (RFC 6578) works on calendar/address book collections
   with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
-  a `sync-level` other than `1` gets `400` (§3.3 also allows `infinity`, which
-  we do not implement). `DAV:limit` in `sync-collection` is not supported
-  (`sync-report-limit` is not advertised).
+  a `sync-level` other than `1` gets `400`, a missing one is treated as `1`
+  (§3.3 also allows `infinity`, which we do not implement). `DAV:limit` in
+  `sync-collection` is not supported (`sync-report-limit` is not advertised).
 - **Floating times are matched as UTC** in time-range filters and `expand`
   (RFC 4791 §9.9 leaves the zone for floating times open; we chose UTC and
   ignore the query's `timezone` element).

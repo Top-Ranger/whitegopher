@@ -136,7 +136,8 @@ cal.example.com {
 remember `client_max_body_size 12m` and the three `proxy_set_header` lines).
 
 Then check it from outside: `curl -i https://cal.example.com/healthz` and
-`curl -I https://cal.example.com/.well-known/caldav` (a `301` to `/dav/`).
+`curl -I https://cal.example.com/.well-known/caldav` (a `301` with an absolute
+`Location` pointing at `/dav/`).
 Open `https://cal.example.com/admin/` and sign in.
 
 If you do not want the web UI reachable from the Internet, restrict `/admin/`

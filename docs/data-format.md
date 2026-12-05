@@ -116,6 +116,7 @@ Each file in `objects/` is the complete body of one object, as a client would
 Requirements and behavior:
 
 - **UTF-8 only.** A file that is not valid UTF-8 is skipped with a warning.
+  A leading UTF-8 BOM is tolerated (and kept verbatim in the stored object).
   Converters must transcode legacy charsets and decode non-standard encodings
   (e.g. quoted-printable vCard 2.1) themselves.
 - The importer stores bytes verbatim; it does not rewrite line endings.
