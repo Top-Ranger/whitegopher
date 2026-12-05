@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/Top-Ranger/whitegopher/internal/auth"
 	"github.com/Top-Ranger/whitegopher/internal/exporter"
 	"github.com/Top-Ranger/whitegopher/internal/importer"
 	"github.com/Top-Ranger/whitegopher/internal/store"
@@ -132,7 +134,7 @@ func TestExport(t *testing.T) {
 	alice, bob := seed(t, st)
 
 	var buf bytes.Buffer
-	res, err := exporter.Export(st, alice.ID, &buf)
+	res, err := exporter.Export(st, alice.ID, &buf, exporter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +203,7 @@ func TestExport(t *testing.T) {
 
 	// The other direction: bob's export lists the share he received.
 	buf.Reset()
-	if _, err := exporter.Export(st, bob.ID, &buf); err != nil {
+	if _, err := exporter.Export(st, bob.ID, &buf, exporter.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	bm := readZip(t, buf.Bytes())
@@ -220,8 +222,146 @@ func TestExport(t *testing.T) {
 func TestExportUnknownUser(t *testing.T) {
 	st := storetest.New(t)
 	var buf bytes.Buffer
-	if _, err := exporter.Export(st, 4242, &buf); !errors.Is(err, store.ErrNotFound) {
+	if _, err := exporter.Export(st, 4242, &buf, exporter.Options{}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+func TestExportUsersMulti(t *testing.T) {
+	st := storetest.New(t)
+	alice, bob := seed(t, st)
+
+	var buf bytes.Buffer
+	res, err := exporter.ExportUsers(st, []int64{alice.ID, bob.ID}, &buf, exporter.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Users != 2 || res.Calendars != 1 || res.AddressBooks != 1 || res.Objects != 2 {
+		t.Fatalf("counts: %+v", res)
+	}
+	files := readZip(t, buf.Bytes())
+	if _, ok := files["users/alice/calendars/work/objects/e1.ics"]; !ok {
+		t.Fatal("alice's tree missing from multi-user export")
+	}
+	var bm metaFile
+	if err := json.Unmarshal(files["users/bob/export.json"], &bm); err != nil {
+		t.Fatal(err)
+	}
+	if bm.User.Username != "bob" {
+		t.Fatalf("bob meta: %+v", bm.User)
+	}
+	if _, ok := files["users/alice/export.json"]; !ok {
+		t.Fatal("alice's export.json missing from multi-user export")
+	}
+}
+
+func TestExportWithSecrets(t *testing.T) {
+	st := storetest.New(t)
+	alice, _ := seed(t, st)
+	if err := st.RestoreRecoveryCodes(alice.ID, []string{"recoveryhash1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(store.Session{TokenHash: "sessionhash", UserID: alice.ID, CSRF: "csrf", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if _, err := exporter.Export(st, alice.ID, &buf, exporter.Options{WithSecrets: true}); err != nil {
+		t.Fatal(err)
+	}
+	files := readZip(t, buf.Bytes())
+	var m metaFile
+	if err := json.Unmarshal(files["users/alice/export.json"], &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.User.PasswordHash != "hash" || m.User.TOTPSecret != "secret" {
+		t.Fatalf("user secrets: %+v", m.User)
+	}
+	if len(m.Blinded) != 0 {
+		t.Fatalf("with-secrets export must not list blinded categories: %v", m.Blinded)
+	}
+	if len(m.AppPasswords) != 1 || m.AppPasswords[0].TokenHash != "tokenhash" {
+		t.Fatalf("app_passwords: %+v", m.AppPasswords)
+	}
+	if len(m.PublicLinks) != 1 || m.PublicLinks[0].Token == "[blinded]" || m.PublicLinks[0].Token == "" {
+		t.Fatalf("public_links: %+v", m.PublicLinks)
+	}
+}
+
+func TestExportImportRoundTripWithSecrets(t *testing.T) {
+	st := storetest.New(t)
+	alice, _ := seed(t, st)
+	pwHash, err := auth.HashPassword("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPasswordHash(alice.ID, pwHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RestoreRecoveryCodes(alice.ID, []string{"recoveryhash1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(store.Session{TokenHash: "sessionhash", UserID: alice.ID, CSRF: "csrf", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	cal, err := st.GetCollection(alice.ID, store.KindCalendar, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubToken, err := st.PublicLink(cal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if _, err := exporter.Export(st, alice.ID, &buf, exporter.Options{WithSecrets: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Import the ZIP straight from disk, like an admin moving servers would.
+	zipPath := filepath.Join(t.TempDir(), "transfer.zip")
+	if err := os.WriteFile(zipPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st2 := storetest.New(t)
+	res, err := importer.Import(zipPath, st2, importer.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Users != 1 || res.Events != 1 || res.Cards != 1 {
+		t.Fatalf("round-trip counts: %+v", res)
+	}
+
+	u, err := st2.UserByName("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.TOTPSecret != "secret" || !u.TOTPEnabled {
+		t.Fatalf("totp not restored: %+v", u)
+	}
+	a := &auth.Authenticator{Store: st2, Realm: "realm"}
+	if _, ok := a.Verify("alice", "secret"); !ok {
+		t.Fatal("restored password hash does not verify")
+	}
+	if ok, _ := st2.UseAppPassword(u.ID, "tokenhash"); !ok {
+		t.Fatal("restored app password does not verify")
+	}
+	if n, _ := st2.CountRecoveryCodes(u.ID); n != 1 {
+		t.Fatalf("recovery codes: %d", n)
+	}
+	if _, _, err := st2.SessionUser("sessionhash"); err != nil {
+		t.Fatalf("restored session: %v", err)
+	}
+	cal2, err := st2.GetCollection(u.ID, store.KindCalendar, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st2.PublicLink(cal2.ID)
+	if err != nil || tok != pubToken {
+		t.Fatalf("public link token not restored: %v %q", err, tok)
+	}
+	if o, err := st2.GetObject(cal2.ID, "e1.ics"); err != nil || string(o.Data) != ev {
+		t.Fatalf("event not restored: %v", err)
 	}
 }
 
@@ -230,7 +370,7 @@ func TestExportReimports(t *testing.T) {
 	alice, _ := seed(t, st)
 
 	var buf bytes.Buffer
-	if _, err := exporter.Export(st, alice.ID, &buf); err != nil {
+	if _, err := exporter.Export(st, alice.ID, &buf, exporter.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	files := readZip(t, buf.Bytes())
@@ -245,7 +385,10 @@ func TestExportReimports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dry, err := importer.Import(dir, st, importer.Options{DryRun: true})
+	// Import into a fresh store: the blinded export carries no credentials,
+	// but the whole tree must re-import without warnings.
+	st2 := storetest.New(t)
+	dry, err := importer.Import(dir, st2, importer.Options{DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,5 +397,15 @@ func TestExportReimports(t *testing.T) {
 	}
 	if len(dry.Warnings) != 0 {
 		t.Fatalf("re-import warnings: %v", dry.Warnings)
+	}
+	if _, err := importer.Import(dir, st2, importer.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st2.UserByName("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.PasswordHash != "" || u.TOTPSecret != "" {
+		t.Fatalf("blinded export must not restore credentials: %+v", u)
 	}
 }

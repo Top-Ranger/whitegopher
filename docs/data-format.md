@@ -1,6 +1,6 @@
 # Data format: import and export
 
-Version 1 · read by `whitegopher import DIR`, produced by `whitegopher export USER`
+Version 1 · read by `whitegopher import DIR|FILE.zip`, produced by `whitegopher export USER [USER...]`
 
 One plain directory tree serves both directions. The **import** format is
 independent of any source server: to migrate from another CalDAV/CardDAV
@@ -9,27 +9,37 @@ tree, then run the importer on it. White Gopher itself ships no converters;
 ready-made ones live in
 [whitegopher-contrib](https://github.com/Top-Ranger/whitegopher-contrib).
 
+The importer takes either the plain directory or a ZIP archive holding that
+directory tree inside (any `.zip` produced by `whitegopher export` works
+directly).
+
 The **export** format is the same tree inside a ZIP file, plus one metadata
 file per user (`export.json`). It contains all data belonging to a user for
-GDPR requests; secrets are blinded (see [Export metadata](#export-metadata)).
-Because the export uses this same tree, it is theoretically transferable: the
-ZIP can be unzipped and re-imported (the importer ignores `export.json`).
+GDPR requests; secrets are blinded unless the CLI-only `-with-secrets`
+switch is used (see [Export metadata](#export-metadata)). Because the export
+uses this same tree, it is directly transferable: run `whitegopher import`
+on the ZIP on the other server.
 
 ## Quick start
 
 ```sh
-whitegopher import -dry-run ./tree   # validate, print counts and warnings, write nothing
-whitegopher import ./tree            # import
+whitegopher import -dry-run ./tree       # validate, print counts and warnings, write nothing
+whitegopher import ./tree                # import a directory tree
+whitegopher import server1-export.zip    # import a ZIP archive directly
 
-whitegopher export alice             # write alice-export.zip
-whitegopher export alice -o out.zip  # write to a given file
-whitegopher export alice -o -        # write the ZIP to stdout
+whitegopher export alice                  # write alice-export.zip
+whitegopher export alice bob -o out.zip   # one ZIP with both users' trees
+whitegopher export alice -o -             # write the ZIP to stdout
+whitegopher export alice bob -with-secrets -o transfer.zip
+    # CLI-only: write real credentials/tokens into export.json, for
+    # moving accounts between servers; never use this for a GDPR export
 ```
 
 An import run prints one line of counts and any warnings on stderr. Exit
-status is non-zero on a fatal error (malformed manifest or JSON, database
-failure). An export run prints one line of counts on stderr and fails on an
-unknown user or database error.
+status is non-zero on a fatal error (malformed manifest or JSON, a path that
+is neither a directory nor a ZIP archive, database failure). An export run
+prints one line of counts on stderr and fails on an unknown user or database
+error. With several users and no `-o`, the output is `whitegopher-export.zip`.
 
 ## Layout
 
@@ -131,10 +141,14 @@ Requirements and behavior:
 
 ## Export metadata: `users/<user>/export.json`
 
-Written only by `whitegopher export`, ignored by the importer. It carries the
-account data the tree format does not cover. Secrets are never written; the
-corresponding fields hold the literal string `"[blinded]"` and are also listed
-in `blinded` so the omission is explicit.
+Written only by `whitegopher export`; the importer reads it to restore an
+account (see [Behavior of the importer](#behavior-of-the-importer)). It
+carries the account data the tree format does not cover. By default secrets
+are never written; the corresponding fields hold the literal string
+`"[blinded]"` and are also listed in `blinded` so the omission is explicit.
+Only `whitegopher export -with-secrets` (a CLI switch, never used by the
+admin UI's GDPR download) writes the real values, so an admin can transfer
+accounts between servers.
 
 ```json
 {
@@ -152,6 +166,7 @@ in `blinded` so the omission is explicit.
     "notify_invites": true,
     "hide_attendees": null,
     "totp_enabled": true,
+    "totp_last_step": 0,
     "password_hash": "[blinded]",
     "digest_ha1": "[blinded]",
     "totp_secret": "[blinded]"
@@ -170,32 +185,54 @@ in `blinded` so the omission is explicit.
   "public_links": [
     {"kind": "calendar", "slug": "work", "created_at": "2025-01-01T12:00:00Z", "token": "[blinded]"}
   ],
+  "recovery_code_hashes": null,
+  "sessions": null,
   "blinded": ["password_hash", "digest_ha1", "totp_secret", "recovery_code_hashes", "session_tokens", "app_password_token_hashes", "public_link_tokens"]
 }
 ```
 
+With `-with-secrets` the same fields hold the real values (password hash,
+legacy digest, TOTP secret, recovery-code hashes, session token hashes with
+CSRF and expiry, app-password token hashes, public-link tokens) and
+`"blinded"` is empty.
+
 | Field | Meaning |
 |---|---|
-| `user` | The account row and settings. `quota_bytes`/`hide_attendees` are `null` when unset. Credentials (`password_hash`, `digest_ha1`, `totp_secret`) are always `"[blinded]"`. |
+| `user` | The account row and settings. `quota_bytes`/`hide_attendees` are `null` when unset. Credentials (`password_hash`, `digest_ha1`, `totp_secret`) are `"[blinded]"` unless the export ran with `-with-secrets`. |
 | `shares_granted` | Collections the user shared with others, with the sharee's username, access level and state. Shares are personal data and therefore part of a GDPR export. |
 | `shares_received` | Collections others shared with the user (the user's mount), with the owner's username and the user's own display settings for the mount. The shared objects themselves are **not** included: they belong to the other user. |
-| `app_passwords` | Device credential names and timestamps; `token_hash` is `"[blinded]"`. |
-| `public_links` | Public links the user created, per collection; `token` is `"[blinded]"` (it is a bearer credential). |
-| `blinded` | Names of every secret category left out of the export. |
+| `app_passwords` | Device credential names and timestamps; `token_hash` is `"[blinded]"` unless `-with-secrets`. |
+| `public_links` | Public links the user created, per collection; `token` is `"[blinded]"` (it is a bearer credential) unless `-with-secrets`. |
+| `recovery_code_hashes` | Hashes of the two-factor recovery codes; blinded unless `-with-secrets`. |
+| `sessions` | Live login sessions (token hash, CSRF token, expiry); blinded unless `-with-secrets`. |
+| `blinded` | Names of every secret category left out of the export; empty when `-with-secrets` was used. |
 
 ## Behavior of the importer
 
+- **Input.** The path is either a directory containing the tree or a ZIP
+  archive with the tree inside (as written by `whitegopher export`). A plain
+  file that is not a ZIP archive is rejected.
 - **Idempotent.** Existing users and collections are reused; objects are
   overwritten by URI. Repeat runs are safe.
 - **Not atomic.** An error stops the run; objects imported so far remain.
   Re-run after fixing the cause.
-- **`-dry-run`** parses and validates everything (including the iCalendar and
-  vCard checks) and writes nothing. Counts are of what a real first run
-  would create; in a dry run every user directory counts as a user.
+- **`-dry-run`** parses and validates everything (including the iCalendar
+  and vCard checks, and `export.json`) and writes nothing. Counts are of
+  what a real first run would create; in a dry run every user directory
+  counts as a user.
+- **`export.json` is applied to newly created users only.** When present,
+  its account settings and — if they were written with `-with-secrets` —
+  its credentials (password hash, legacy digest, TOTP secret, recovery-code
+  hashes, sessions, app-password token hashes, public-link tokens) are
+  restored, so an export ZIP can be imported on another server as-is.
+  Blinded secrets are skipped with a warning. An existing user with that
+  name is reused and **not** modified, so re-running never overwrites
+  passwords. Users are never made administrators by an import.
 - Sync tokens are not part of the format; clients do one full resync after a
   migration.
-- Sharing, scheduling inboxes, app passwords and two-factor settings are not
-  part of version 1. `export.json` is ignored.
+- Sharing and scheduling inboxes are not part of version 1: `shares_granted`
+  and `shares_received` in `export.json` are recorded in the export but not
+  re-created on import.
 
 ## Behavior of the export
 
@@ -215,13 +252,22 @@ in `blinded` so the omission is explicit.
   It is also deleted when the public link is turned off or the collection is
   deleted.
 - **Container.** The tree is packed into a single ZIP file
-  (`<user>-export.zip` by default, `-o FILE`, or stdout with `-o -`). The same
-  ZIP is offered for download in the admin UI at Account → Data export
+  (`<user>-export.zip` by default for one user, `whitegopher-export.zip` for
+  several, `-o FILE`, or stdout with `-o -`). The CLI takes several users at
+  once (`whitegopher export alice bob -o transfer.zip`), producing one ZIP
+  with one `users/<name>/` tree each; the admin UI offers the same download
+  for the signed-in user only, at Account → Data export
   (`GET /admin/account/export`). Unzip it to inspect or re-import the tree.
-- **Transferable.** Apart from `export.json`, an export is a valid version 1
-  import tree: unzip and run `whitegopher import -dry-run` on it to verify.
-  Passwords, sharing, app passwords and two-factor settings do not carry
-  over; set them again after re-importing.
+- **Secrets.** Blinded by default, including in the admin UI download. Only
+  the CLI switch `whitegopher export -with-secrets` writes the real
+  credentials and tokens into `export.json` (and leaves `blinded` empty),
+  for server-to-server transfers. Handle such a ZIP like a password list.
+- **Transferable.** An export is a valid version 1 import tree: run
+  `whitegopher import transfer.zip` on the other server. Without
+  `-with-secrets` only the calendar and address-book data carry over;
+  passwords, app passwords, public links, sessions and two-factor settings
+  are restored only from a `-with-secrets` export, and only for users that
+  do not exist yet. Sharing is not re-created.
 
 ## Writing a converter
 

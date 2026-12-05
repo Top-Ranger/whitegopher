@@ -16,7 +16,7 @@ func importTree(st *store.Store, args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: import [-dry-run] DIR")
+		return fmt.Errorf("usage: import [-dry-run] DIR|FILE.zip")
 	}
 	res, err := importer.Import(fs.Arg(0), st, importer.Options{DryRun: *dry})
 	for _, w := range res.Warnings {

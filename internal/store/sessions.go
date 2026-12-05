@@ -40,6 +40,26 @@ func (s *Store) SessionUser(tokenHash string) (Session, User, error) {
 	return sess, u, err
 }
 
+// ListSessions returns all of the user's sessions, including expired ones.
+func (s *Store) ListSessions(userID int64) ([]Session, error) {
+	rows, err := s.DB.Query(`SELECT token_hash, user_id, csrf, expires_at FROM sessions WHERE user_id = ? ORDER BY expires_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		var sess Session
+		var exp int64
+		if err := rows.Scan(&sess.TokenHash, &sess.UserID, &sess.CSRF, &exp); err != nil {
+			return nil, err
+		}
+		sess.ExpiresAt = time.Unix(exp, 0)
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) DeleteSession(tokenHash string) error {
 	_, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
 	return err

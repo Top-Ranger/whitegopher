@@ -10,34 +10,45 @@ import (
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
-func exportUser(st *store.Store, args []string) error {
+func exportUsers(st *store.Store, args []string) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
-	out := fs.String("o", "", `output file (default "<user>-export.zip"; "-" writes the ZIP to stdout)`)
+	out := fs.String("o", "", `output file (default "<user>-export.zip" for one user, "whitegopher-export.zip" for several; "-" writes the ZIP to stdout)`)
+	withSecrets := fs.Bool("with-secrets", false, "write real credentials and tokens into export.json (server-to-server transfer only; never use for a GDPR data export)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: export [-o FILE] USER")
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: export [-o FILE] [-with-secrets] USER [USER...]")
 	}
-	u, err := st.UserByName(fs.Arg(0))
-	if err != nil {
-		return err
+	ids := make([]int64, 0, fs.NArg())
+	names := make([]string, 0, fs.NArg())
+	for _, name := range fs.Args() {
+		u, err := st.UserByName(name)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, u.ID)
+		names = append(names, u.Username)
 	}
 	path := *out
 	if path == "" {
-		path = u.Username + "-export.zip"
+		if len(ids) == 1 {
+			path = names[0] + "-export.zip"
+		} else {
+			path = "whitegopher-export.zip"
+		}
 	}
 	var w io.Writer = os.Stdout
 	var f *os.File
 	if path != "-" {
-		f, err = os.Create(path)
+		f, err := os.Create(path)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
 		w = f
 	}
-	res, err := exporter.Export(st, u.ID, w)
+	res, err := exporter.ExportUsers(st, ids, w, exporter.Options{WithSecrets: *withSecrets})
 	if err != nil {
 		return err
 	}
@@ -46,7 +57,7 @@ func exportUser(st *store.Store, args []string) error {
 			return err
 		}
 	}
-	fmt.Fprintf(os.Stderr, "calendars %d, address books %d, objects %d -> %s\n",
-		res.Calendars, res.AddressBooks, res.Objects, path)
+	fmt.Fprintf(os.Stderr, "users %d, calendars %d, address books %d, objects %d -> %s\n",
+		res.Users, res.Calendars, res.AddressBooks, res.Objects, path)
 	return nil
 }

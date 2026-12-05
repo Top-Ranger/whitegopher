@@ -1,6 +1,7 @@
 package importer_test
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,87 @@ func TestImport(t *testing.T) {
 	}
 	if c, err := dst.GetObject(book.ID, "c1.vcf"); err != nil || c.UID != "c1" {
 		t.Fatalf("card: %+v %v", c, err)
+	}
+}
+
+// zipTree packs dir into a ZIP archive and returns its path.
+func zipTree(t *testing.T, dir string) string {
+	t.Helper()
+	zipPath := filepath.Join(t.TempDir(), "tree.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		w, err := zw.Create(filepath.ToSlash(rel))
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return zipPath
+}
+
+func TestImportZip(t *testing.T) {
+	zipPath := zipTree(t, fixture(t))
+	dst := storetest.New(t)
+
+	res, err := importer.Import(zipPath, dst, importer.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Users != 1 || res.Calendars != 1 || res.Events != 3 || res.AddressBooks != 1 || res.Cards != 1 {
+		t.Fatalf("zip import counts: %+v", res)
+	}
+	if len(res.Warnings) != 3 {
+		t.Fatalf("warnings: %v", res.Warnings)
+	}
+	u, err := dst.UserByName("alice")
+	if err != nil || u.DisplayName != "Alice A" {
+		t.Fatalf("user: %+v %v", u, err)
+	}
+	a := &auth.Authenticator{Store: dst, Realm: "realm"}
+	if _, ok := a.Verify("alice", "secret"); !ok {
+		t.Fatal("imported digest hash does not verify")
+	}
+	cal, err := dst.GetCollection(u.ID, store.KindCalendar, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.GetObject(cal.ID, "e1.ics"); err != nil {
+		t.Fatalf("event: %v", err)
+	}
+}
+
+func TestImportRejectsNonZipFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "tree.txt")
+	if err := os.WriteFile(p, []byte("not a zip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importer.Import(p, storetest.New(t), importer.Options{}); err == nil {
+		t.Fatal("accepted a plain file that is not a ZIP archive")
 	}
 }
 
