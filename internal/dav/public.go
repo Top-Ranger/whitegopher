@@ -27,12 +27,14 @@ func (s *Server) servePublic(w http.ResponseWriter, r *http.Request) {
 	s.once.Do(s.initDefaults)
 	m := publicRE.FindStringSubmatch(r.PathValue("token"))
 	ip := s.Auth.Proxies.ClientIP(r)
-	if m == nil || !s.publicLimiter.Allowed(ip) {
-		if m != nil {
-			w.Header().Set("Retry-After", "900")
-			http.Error(w, "too many requests", http.StatusTooManyRequests)
-			return
-		}
+	if !s.publicLimiter.Allowed(ip) {
+		w.Header().Set("Retry-After", "900")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+	// Every guess counts towards the limit, even one with a malformed shape.
+	if m == nil {
+		s.publicLimiter.Fail(ip)
 		http.NotFound(w, r)
 		return
 	}

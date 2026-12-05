@@ -92,10 +92,13 @@ func TestPublicLinks(t *testing.T) {
 	st, _, _ = get("/public/" + tok2 + ".ics")
 	expect(t, st, 404, "")
 
-	// Guessing is slowed down (guesses must have the token's shape to count).
+	// Guessing is slowed down; every guess counts, even malformed shapes.
 	limited := false
 	for i := 0; i < 40 && !limited; i++ {
 		guess := fmt.Sprintf("bbbbb-bbbbb-bbbbb-bbbbb-b%04x", i)
+		if i%2 == 0 {
+			guess = "not-a-token"
+		}
 		st, _, _ = get("/public/" + guess + ".ics")
 		limited = st == 429
 	}
