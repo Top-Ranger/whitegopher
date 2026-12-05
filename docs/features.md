@@ -294,3 +294,41 @@ links (secrets blinded as `"[blinded]"`), for GDPR data-export requests. See
 
 Limits: no built-in TLS (use a reverse proxy), no clustering guarantees beyond what the database gives
 (several instances behind one database are covered by a test of concurrent writes through two instances; failed-login counts and metrics are per process, and only one instance should run during an upgrade).
+
+## Deliberate divergences from the RFCs
+
+Choices where White Gopher knowingly deviates from a strict or
+CalendarServer-style reading of the RFCs (cross-checked against the
+CalConnect caldavtester suite):
+
+- **Lenient input, strict encoding.** A leading UTF-8 BOM is accepted when
+  parsing iCalendar/vCard (RFC 5545/6350 do not allow it, but real clients
+  send it), and non-UTF-8 content is rejected with `403 valid-calendar-data`
+  / `valid-address-data` as RFC 5545 §3.1 and RFC 6350 §3.2 require.
+- **Validation is permissive where the RFCs only say SHOULD.** Some objects
+  Apple CalendarServer rejects with `403` (problem `EXDATE` combinations,
+  duplicate alarms, …) are accepted; RFC 4791 §5.3.2 only requires rejecting
+  unparseable or wrong-component data.
+- **`sync-collection` (RFC 6578) works on calendar/address book collections
+  with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
+  a `sync-level` other than `1` gets `400` (§3.3 also allows `infinity`, which
+  we do not implement). `DAV:limit` in `sync-collection` is not supported
+  (`sync-report-limit` is not advertised).
+- **Floating times are matched as UTC** in time-range filters and `expand`
+  (RFC 4791 §9.9 leaves the zone for floating times open; we chose UTC and
+  ignore the query's `timezone` element).
+- **No RFC 3744 ACL, no calendar-user-proxy, no server-to-server inbox.**
+  The `DAV` header advertises class 1 + CalDAV/CardDAV only; ACL REPORTs get
+  `403 supported-report`.
+- **`getcontenttype` of calendar objects includes `component=VEVENT` etc.**
+  (as in RFC 4791's own examples), not the bare `text/calendar`.
+- **Implicit scheduling may rewrite a stored object** (to record delivery
+  status), so a `GET` after a scheduling `PUT` can differ from the uploaded
+  bytes (e.g. default `TRANSP:OPAQUE` may be omitted); the ETag is omitted
+  on such responses for that reason.
+- **`MKCALENDAR` on an existing collection returns `405`**, as RFC 4791
+  §5.3.1 requires, not CalendarServer's `403`/`409`.
+- **Quotas (RFC 4331) are reported only when a quota applies** (per-user via
+  the admin UI or `limits.default_quota_mib`); with unlimited quota the
+  `quota-used-bytes`/`quota-available-bytes` properties are absent rather
+  than `0`/unbounded.
