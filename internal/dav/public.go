@@ -169,7 +169,7 @@ func publicCalendar(c store.Collection, objs []store.Object) []byte {
 	}
 	zones := map[string]bool{}
 	for _, o := range objs {
-		parsed, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
+		parsed, err := index.Parse(o.Data)
 		if err != nil {
 			continue
 		}

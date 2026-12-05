@@ -5,6 +5,7 @@ package sched
 
 import (
 	"bytes"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -16,8 +17,14 @@ import (
 const prodID = "-//whitegopher//CalDAV//EN"
 
 func decode(data []byte) (*ical.Calendar, error) {
-	return ical.NewDecoder(bytes.NewReader(data)).Decode()
+	// RFC 5545 requires UTF-8; tolerate but ignore a leading BOM.
+	if !utf8.Valid(data) {
+		return nil, errNotUTF8
+	}
+	return ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))).Decode()
 }
+
+var errNotUTF8 = errors.New("sched: calendar data is not valid UTF-8")
 
 // normAddr canonicalises a calendar user address: mailto: addresses are
 // case-insensitive.
