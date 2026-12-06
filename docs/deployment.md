@@ -304,6 +304,7 @@ proxy's access log.
 | `413` on large uploads | proxy body-size limit below 10 MiB. |
 | `/.well-known/caldav` does not redirect | the proxy is not forwarding that path to whitegopher. |
 | Invitations to colleagues do not arrive | they have no email address on their account, or the address differs from the one invited (matching is case-insensitive and exact). |
+| Lost admin password, or TOTP device lost | emergency recovery from the CLI on the host: `whitegopher list-users`, `set-password USER`, `remove-totp USER`, `set-admin [-off] USER`, `delete-user -yes USER` (see [configuration.md](configuration.md)); the server can stay running |
 
 Quick manual checks (replace host and credentials):
 

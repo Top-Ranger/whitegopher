@@ -56,7 +56,7 @@ For a real installation follow [docs/deployment.md](docs/deployment.md).
 ## Development
 
 ```
-cmd/whitegopher/        CLI: serve, useradd, import, export
+cmd/whitegopher/        CLI: serve, useradd, import, export, imip-receive, user management (list-users, set-password, set-admin, remove-totp, delete-user)
 internal/server/        HTTP wiring, listeners, graceful shutdown
 internal/buildinfo/     binary version string
 internal/config/        YAML config and environment overrides
