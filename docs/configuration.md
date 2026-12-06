@@ -16,6 +16,11 @@ whitegopher [-config FILE] <command>
 | `useradd [-admin] [-email ADDRESS] NAME` | create a user; prompts for the password (hidden, twice), or reads one line from stdin when piped; at least 8 characters |
 | `import [-dry-run] DIR` | import a tree in the [data format](data-format.md) |
 | `export USER [-o FILE]` | export the user's data as a ZIP (`<user>-export.zip` by default, `-o -` for stdout) in the [data format](data-format.md) |
+| `list-users` | list all users (username, email, admin, two-factor) |
+| `set-password USER` | set a user's password (emergency recovery); prompts (hidden, twice), or reads one line from stdin when piped; ends all the user's sessions |
+| `set-admin [-off] USER` | grant (`-off` to remove) administrator rights; the last administrator cannot be demoted |
+| `remove-totp USER` | remove the user's two-factor secret and recovery codes |
+| `delete-user -yes USER` | delete the user and all their data (calendars, contacts, shares, sessions); `-yes` is required; the last administrator cannot be deleted |
 
 ## File options
 
