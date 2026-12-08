@@ -130,12 +130,19 @@ func TestWeakETagMatcher(t *testing.T) {
 		t.Error("* must match any etag")
 	}
 	// A compressing proxy (e.g. Caddy) appends "-gzip", "-br" or "-zstd"
-	// after the closing quote of the ETag it hands out; the client echoes
-	// that back, so the suffixes are ignored deliberately.
-	if !weakETagMatcher(`"abc"-zstd`)(`abc`) || !weakETagMatcher(`"abc"-br`)(`abc`) || !weakETagMatcher(`"abc"-gzip`)(`abc`) {
+	// to the ETag it hands out, inside the closing quote ("abc-gzip");
+	// the client echoes that back, so the suffixes are stripped
+	// deliberately. The after-the-quote form is tolerated too.
+	if !weakETagMatcher(`"abc-gzip"`)(`abc`) || !weakETagMatcher(`"abc-br"`)(`abc`) || !weakETagMatcher(`"abc-zstd"`)(`abc`) {
 		t.Error("proxy-suffixed validator must match")
 	}
-	if weakETagMatcher(`"abc"-xyz`)(`abc`) {
+	if !weakETagMatcher(`"abc"-zstd`)(`abc`) || !weakETagMatcher(`W/"abc-gzip"`)(`abc`) {
+		t.Error("proxy-suffixed validator must match")
+	}
+	if weakETagMatcher(`"abc-xyz"`)(`abc`) {
 		t.Error("unrelated suffix matched")
+	}
+	if weakETagMatcher(`"abc-gzip"`)(`abcd`) {
+		t.Error("suffix stripping must not make different etags match")
 	}
 }

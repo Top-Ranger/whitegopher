@@ -114,7 +114,8 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `If-Modified-Since` and no `If-None-Match` can answer `304`, as can one
   whose `If-None-Match` (weak comparison, RFC 9110 §13.1.2) matches the
   current ETag. Deliberate: a compressing proxy (e.g. Caddy) appends
-  `-gzip`, `-br` or `-zstd` to the `ETag` it hands out, so `If-None-Match`
+  `-gzip`, `-br` or `-zstd` to the `ETag` it hands out (Caddy inside the
+  closing quote, `"abc-gzip"`, per RFC 9110 §8.8.3.3), so `If-None-Match`
   (also on `PUT`) ignores those suffixes — otherwise the client would echo
   back a validator the server never issued and conditionals would never
   match.

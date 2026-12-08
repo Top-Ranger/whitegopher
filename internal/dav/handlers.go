@@ -32,23 +32,37 @@ func etagMatcher(header string) func(string) bool {
 }
 
 // weakETagMatcher implements If-None-Match list semantics (weak comparison):
-// a W/ prefix on either side is ignored. Suffix "-zstd", "-br" and "-gzip"
-// (Caddy) are ignored, too: a compressing proxy appends them to the ETag it
-// returns to the client, so the client would otherwise echo back a validator
-// the server never issued and If-None-Match would never match.
+// a W/ prefix on either side is ignored. So are the "-gzip", "-br" and
+// "-zstd" suffixes a compressing proxy adds to the ETag it hands out: the
+// client echoes that validator back, so without stripping them
+// If-None-Match would never match behind such a proxy.
 func weakETagMatcher(header string) func(string) bool {
 	return func(etag string) bool {
+		want := `"` + etag + `"`
 		for _, v := range strings.Split(header, ",") {
-			v = strings.TrimPrefix(strings.TrimSpace(v), "W/")
-			v = strings.TrimSuffix(v, "-gzip")
-			v = strings.TrimSuffix(v, "-br")
-			v = strings.TrimSuffix(v, "-zstd")
-			if v == "*" || v == `"`+etag+`"` {
+			v = stripProxyETagSuffix(strings.TrimPrefix(strings.TrimSpace(v), "W/"))
+			if v == "*" || v == want {
 				return true
 			}
 		}
 		return false
 	}
+}
+
+// stripProxyETagSuffix removes the "-gzip", "-br" or "-zstd" a compressing
+// proxy appends to an ETag. Caddy rewrites "abc" to "abc-gzip", the suffix
+// inside the closing quote (RFC 9110 8.8.3.3: the ETag of the compressed
+// variant must differ); other setups append it after the closing quote.
+func stripProxyETagSuffix(v string) string {
+	for _, s := range []string{"-gzip", "-br", "-zstd"} {
+		if strings.HasSuffix(v, s+`"`) {
+			return strings.TrimSuffix(strings.TrimSuffix(v, `"`), s) + `"`
+		}
+		if strings.HasSuffix(v, s) {
+			return strings.TrimSuffix(v, s)
+		}
+	}
+	return v
 }
 
 func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t target) {
