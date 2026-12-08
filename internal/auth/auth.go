@@ -37,6 +37,19 @@ const (
 	argonKeyLen  = 32
 )
 
+// Upper bounds for the parameters of a stored argon2id PHC string. Hashes
+// are written by the server with the fixed parameters above, but a crafted
+// hash (e.g. from an import) must not make verification panic or allocate
+// and compute unbounded amounts. The limits are deliberately generous so
+// that stronger hashes written in the future still verify.
+const (
+	maxArgonMemory = 1 << 20 // KiB, i.e. 1 GiB
+	maxArgonTime   = 1 << 16 // iterations
+	maxArgonPar    = 64      // lanes
+	maxArgonSalt   = 1024    // bytes
+	maxArgonKey    = 1024    // bytes of derived key
+)
+
 // HashPassword returns an argon2id PHC string.
 func HashPassword(password string) (string, error) {
 	salt := make([]byte, 16)
@@ -61,6 +74,10 @@ func verifyArgon(phc, password string) bool {
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
 	want, err2 := base64.RawStdEncoding.DecodeString(parts[5])
 	if err1 != nil || err2 != nil {
+		return false
+	}
+	if m == 0 || m > maxArgonMemory || t == 0 || t > maxArgonTime || p == 0 || p > maxArgonPar ||
+		len(salt) > maxArgonSalt || len(want) == 0 || len(want) > maxArgonKey {
 		return false
 	}
 	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))
