@@ -268,6 +268,10 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, sess *sessio
 			IsAdmin: r.PostFormValue("is_admin") != "",
 		})
 	}
+	if errors.Is(err, store.ErrExists) {
+		redo("That username or email address is already taken.")
+		return
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -343,6 +347,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, sess *sessio
 	u.QuotaBytes = quota
 	u.IsAdmin = wantAdmin
 	if err := s.Store.UpdateUser(u); err != nil {
+		if errors.Is(err, store.ErrExists) {
+			s.userPage(w, r, u, http.StatusUnprocessableEntity, "That email address belongs to another user.")
+			return
+		}
 		s.fail(w, err)
 		return
 	}

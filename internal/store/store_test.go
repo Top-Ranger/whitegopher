@@ -320,3 +320,104 @@ func TestPruneInbox(t *testing.T) {
 		t.Fatalf("changes: %v", changed)
 	}
 }
+
+func TestEmailUnique(t *testing.T) {
+	st := storetest.New(t)
+	a, err := st.CreateUser(store.User{Username: "a", Email: "Same@Example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err := st.UserByEmail("same@example.com"); err != nil || u.ID != a {
+		t.Fatalf("lookup by normalized address: %v %v", u, err)
+	}
+	// The same address again, however spelled, is refused.
+	if _, err := st.CreateUser(store.User{Username: "b", Email: "same@example.com"}); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("duplicate email: %v", err)
+	}
+	if _, err := st.CreateUser(store.User{Username: "b", Email: "SAME@example.com"}); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("duplicate email, other case: %v", err)
+	}
+	// Any number of users without an address is fine.
+	if _, err := st.CreateUser(store.User{Username: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(store.User{Username: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UserByEmail(""); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("empty address matched: %v", err)
+	}
+	b, _ := st.UserByName("b")
+	b.Email = "same@example.com"
+	if err := st.UpdateUser(b); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("update to duplicate email: %v", err)
+	}
+	b.Email = ""
+	if err := st.UpdateUser(b); err != nil {
+		t.Fatalf("clearing email: %v", err)
+	}
+	if u, err := st.UserByName("b"); err != nil || u.Email != "" {
+		t.Fatalf("cleared email: %v %v", u, err)
+	}
+}
+
+// TestEmailUniqueUpgrade simulates an installation from before the unique
+// index (duplicated and empty addresses stored as ”) and re-runs the
+// migration, which must deduplicate and then enforce uniqueness.
+func TestEmailUniqueUpgrade(t *testing.T) {
+	dsn := storetest.DSN(t)
+	st, err := store.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`ALTER TABLE users MODIFY email VARCHAR(255) NOT NULL DEFAULT ''`,
+		`ALTER TABLE users DROP INDEX users_email, ADD INDEX users_email (email)`,
+		`DELETE FROM schema_migrations WHERE name = '0019_email_unique.sql'`,
+		`INSERT INTO users (username, email) VALUES ('old', 'dup@example.com')`,
+		`INSERT INTO users (username, email) VALUES ('new', 'dup@example.com')`,
+		`INSERT INTO users (username, email) VALUES ('none', '')`,
+		`INSERT INTO users (username, email) VALUES ('nonetoo', '')`,
+	} {
+		if _, err := st.DB.Exec(q); err != nil {
+			st.Close()
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	st.Close()
+	st, err = store.Open(dsn) // the migration runs here
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// The oldest account keeps the address; the other loses it.
+	u, err := st.UserByEmail("dup@example.com")
+	if err != nil || u.Username != "old" {
+		t.Fatalf("kept address: %v %v", u, err)
+	}
+	v, err := st.UserByName("new")
+	if err != nil || v.Email != "" {
+		t.Fatalf("loser's address: %v %v", v, err)
+	}
+	// Users without an address are untouched and still possible.
+	for _, n := range []string{"none", "nonetoo"} {
+		if _, err := st.UserByName(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.CreateUser(store.User{Username: "e"}); err != nil {
+		t.Fatal(err)
+	}
+	// New duplicates are refused at the database level.
+	if _, err := st.CreateUser(store.User{Username: "f", Email: "dup@example.com"}); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("duplicate email after upgrade: %v", err)
+	}
+	if _, err := st.CreateUser(store.User{Username: "f"}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := st.UserByName("f")
+	f.Email = "dup@example.com"
+	if err := st.UpdateUser(f); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("update to duplicate after upgrade: %v", err)
+	}
+}

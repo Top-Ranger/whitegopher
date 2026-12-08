@@ -87,7 +87,7 @@ func (s *Store) RegisterWithSignupInvite(tokenHash string, u User) (int64, error
 		return 0, ErrNotFound
 	}
 	res, err = tx.Exec(
-		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin) VALUES (?, ?, ?, ?, ?, 0)`,
+		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin) VALUES (?, ?, NULLIF(?, ''), ?, ?, 0)`,
 		u.Username, u.DisplayName, normEmail(u.Email), u.DigestHA1, u.PasswordHash)
 	if isUnique(err) {
 		return 0, ErrExists

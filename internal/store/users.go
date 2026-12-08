@@ -39,7 +39,7 @@ type User struct {
 	TOTPLastStep int64
 }
 
-const userCols = `id, username, display_name, email, digest_ha1, password_hash, is_admin, default_calendar, quota_bytes, hide_freebusy, notify_invites, hide_attendees, totp_secret, totp_enabled, totp_last_step`
+const userCols = `id, username, display_name, COALESCE(email, '') AS email, digest_ha1, password_hash, is_admin, default_calendar, quota_bytes, hide_freebusy, notify_invites, hide_attendees, totp_secret, totp_enabled, totp_last_step`
 
 func scanUser(sc interface{ Scan(...any) error }) (User, error) {
 	var u User
@@ -59,7 +59,7 @@ func normEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
 
 func (s *Store) CreateUser(u User) (int64, error) {
 	res, err := s.DB.Exec(
-		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin) VALUES (?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin) VALUES (?, ?, NULLIF(?, ''), ?, ?, ?)`,
 		u.Username, u.DisplayName, normEmail(u.Email), u.DigestHA1, u.PasswordHash, u.IsAdmin)
 	if isUnique(err) {
 		return 0, ErrExists
@@ -75,7 +75,7 @@ func (s *Store) CreateUser(u User) (int64, error) {
 func (s *Store) CreateUserFull(u User) (int64, error) {
 	res, err := s.DB.Exec(
 		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin, default_calendar, quota_bytes, hide_freebusy, notify_invites, hide_attendees, totp_secret, totp_enabled, totp_last_step)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.Username, u.DisplayName, normEmail(u.Email), u.DigestHA1, u.PasswordHash, u.IsAdmin, u.DefaultCalendar,
 		u.QuotaBytes, u.HideFreeBusy, u.NotifyInvites, u.HideAttendees, u.TOTPSecret, u.TOTPEnabled, u.TOTPLastStep)
 	if isUnique(err) {
@@ -166,7 +166,7 @@ func (s *Store) CreateUserIfNone(u User) (int64, error) {
 	defer conn.ExecContext(ctx, `DO RELEASE_LOCK('whitegopher_first_user')`)
 	res, err := conn.ExecContext(ctx,
 		`INSERT INTO users (username, display_name, email, digest_ha1, password_hash, is_admin)
-		 SELECT ?, ?, ?, ?, ?, ? FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM users)`,
+		 SELECT ?, ?, NULLIF(?, ''), ?, ?, ? FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM users)`,
 		u.Username, u.DisplayName, normEmail(u.Email), u.DigestHA1, u.PasswordHash, u.IsAdmin)
 	if err != nil {
 		return 0, err
@@ -179,8 +179,11 @@ func (s *Store) CreateUserIfNone(u User) (int64, error) {
 
 // UpdateUser writes the profile fields of u.
 func (s *Store) UpdateUser(u User) error {
-	_, err := s.DB.Exec(`UPDATE users SET display_name = ?, email = ?, is_admin = ?, quota_bytes = ? WHERE id = ?`,
+	_, err := s.DB.Exec(`UPDATE users SET display_name = ?, email = NULLIF(?, ''), is_admin = ?, quota_bytes = ? WHERE id = ?`,
 		u.DisplayName, normEmail(u.Email), u.IsAdmin, u.QuotaBytes, u.ID)
+	if isUnique(err) {
+		return ErrExists
+	}
 	return err
 }
 

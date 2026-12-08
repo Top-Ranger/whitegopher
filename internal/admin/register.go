@@ -179,7 +179,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	_, err = s.Store.RegisterWithSignupInvite(h, store.User{Username: d.Username, DisplayName: d.DisplayName, Email: d.Email, PasswordHash: hash})
 	switch {
 	case err == store.ErrExists:
-		redo("That username is taken.")
+		redo("That username or email address is already taken.")
 		return
 	case err == store.ErrNotFound:
 		s.render(w, r, "register", http.StatusBadRequest, page{Title: "Register", Error: badInvite})
