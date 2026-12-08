@@ -17,6 +17,15 @@ var (
 	ErrInvalidOrganizer = errors.New("sched: originator is not the organizer/attendee")
 )
 
+// itipMethods are the scheduling methods (RFC 5546 3.2) an outbox POST may
+// carry. The method is also written into outgoing email, so only these fixed
+// tokens are accepted; anything else (including a METHOD with embedded
+// control characters) is refused.
+var itipMethods = map[string]bool{
+	"PUBLISH": true, "REQUEST": true, "REPLY": true, "ADD": true,
+	"CANCEL": true, "COUNTER": true, "DECLINECOUNTER": true, "REFRESH": true,
+}
+
 // OutboxResult is the outcome for one recipient of an outbox POST.
 type OutboxResult struct {
 	Recipient string
@@ -34,7 +43,7 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 	}
 	method := strings.ToUpper(getValue(cal.Component, ical.PropMethod))
 	comps := schedulable(cal)
-	if method == "" || len(comps) == 0 {
+	if !itipMethods[method] || len(comps) == 0 {
 		return nil, ErrInvalidMessage
 	}
 	first := comps[0]

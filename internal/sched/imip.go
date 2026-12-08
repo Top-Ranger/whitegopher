@@ -190,7 +190,7 @@ func buildMIME(from string, msg Message) ([]byte, error) {
 		b.WriteString("\r\n")
 	}
 	part("text/plain; charset=UTF-8", []byte(subject+"\r\n\r\nThis message carries a calendar invitation; open it in a calendar application.\r\n"))
-	part("text/calendar; charset=UTF-8; method="+msg.Method, msg.ICS)
+	part("text/calendar; charset=UTF-8; method="+header(msg.Method), msg.ICS)
 	b.WriteString("--" + boundary + "--\r\n")
 	return b.Bytes(), nil
 }
