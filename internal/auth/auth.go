@@ -205,7 +205,9 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			}
 			u, good := a.VerifyDAV(name, pass)
 			if good {
-				a.Limiter.Reset(ip)
+				// The address's failure count is deliberately not reset:
+				// otherwise one valid account would let an address keep
+				// guessing passwords of other accounts without being blocked.
 				obs.SetUser(r.Context(), u.Username)
 				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
 				return

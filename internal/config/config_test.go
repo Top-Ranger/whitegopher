@@ -12,7 +12,7 @@ func TestLoadDefaultsAndFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":8080" || c.BasePath != "/dav" || c.LoginLimit.Window != 15*time.Minute {
+	if c.Listen != "127.0.0.1:8080" || c.BasePath != "/dav" || c.LoginLimit.Window != 15*time.Minute {
 		t.Fatalf("defaults wrong: %+v", c)
 	}
 

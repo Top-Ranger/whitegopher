@@ -303,14 +303,13 @@ func (s *Server) addShare(w http.ResponseWriter, r *http.Request, sess *session)
 	}
 	target, err := s.Store.UserByName(name)
 	switch {
-	case isNotFound(err):
-		s.collectionPage(w, r, c, http.StatusUnprocessableEntity, "No such user.")
+	case isNotFound(err) || (err == nil && target.ID == sess.User.ID):
+		// One generic answer, as on the DAV side: the form must not
+		// confirm which usernames exist.
+		s.collectionPage(w, r, c, http.StatusUnprocessableEntity, "This collection cannot be shared with that user.")
 		return
 	case err != nil:
 		s.fail(w, err)
-		return
-	case target.ID == sess.User.ID:
-		s.collectionPage(w, r, c, http.StatusUnprocessableEntity, "You already own this collection.")
 		return
 	}
 	if _, err := s.Sharing.Share(sess.User, c, target, access); err != nil {

@@ -156,7 +156,17 @@ func (s *Service) mayUpdateFrom(user store.User, uid, from string) bool {
 		return false
 	}
 	existing := parseSched(obj.Data)
-	return existing != nil && normAddr(existing.organizer.Value) == from
+	if existing == nil {
+		return false
+	}
+	if normAddr(existing.organizer.Value) == normAddr(from) {
+		return true
+	}
+	// A local organizer may be named by any of their addresses (mailto: or
+	// principal URL); both forms identify the same user.
+	was, ok1 := s.lookup(existing.organizer.Value)
+	now, ok2 := s.lookup(from)
+	return ok1 && ok2 && was.ID == now.ID
 }
 
 func senderAddress(h mail.Header) (string, error) {

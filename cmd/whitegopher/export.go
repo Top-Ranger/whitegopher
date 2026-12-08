@@ -41,8 +41,16 @@ func exportUsers(st *store.Store, args []string) error {
 	var w io.Writer = os.Stdout
 	var f *os.File
 	if path != "-" {
-		f, err := os.Create(path)
+		// 0600: the archive holds personal data and, with -with-secrets,
+		// credentials. Assign the outer f so the Close below is checked.
+		var err error
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 		if err != nil {
+			return err
+		}
+		// An existing file keeps its mode on open; tighten it too.
+		if err := f.Chmod(0o600); err != nil {
+			f.Close()
 			return err
 		}
 		defer f.Close()

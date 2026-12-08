@@ -464,3 +464,37 @@ func TestSelfFreeBusyOutbox(t *testing.T) {
 	body = unfold(body)
 	has(t, body, "schedule-response", "<D:href>mailto:alice@example.com</D:href>", "2.0;Success", "FREEBUSY")
 }
+
+// A REQUEST or CANCEL from a local user must not touch a copy of the UID that
+// belongs to another organizer, e.g. an event the recipient organizes.
+func TestSchedulingCannotHijackForeignUID(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a, b := e.alice, e.bob
+	path := "/dav/calendars/bob/bobcal/bobmeet.ics"
+	bobs := strings.Replace(invite("bobmeet", "Board meeting", "0", "", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.com"),
+		"ORGANIZER;CN=Alice:mailto:alice@example.com", "ORGANIZER;CN=Bob:mailto:bob@example.com", 1)
+	st, body, _ := b.req("PUT", path, bobs, "Content-Type", "text/calendar")
+	expect(t, st, 201, body)
+
+	// Alice rewrites her copy (learned from the invitation) as her own
+	// event and invites Bob to it.
+	evil := invite("bobmeet", "HIJACKED", "99", "", bobAtt)
+	st, body, _ = a.req("PUT", "/dav/calendars/alice/main/bobmeet.ics", evil, "Content-Type", "text/calendar")
+	if st != 204 && st != 201 {
+		t.Fatalf("alice PUT: %d %s", st, body)
+	}
+	_, got, _ := b.req("GET", path, "")
+	lacks(t, got, "HIJACKED", "ORGANIZER;CN=Alice")
+	has(t, got, "Board meeting")
+	_, got, _ = a.req("GET", "/dav/calendars/alice/main/bobmeet.ics", "")
+	has(t, unfold(got), "SCHEDULE-STATUS=3.8")
+
+	// An explicit CANCEL through the outbox is refused just the same.
+	cancel := strings.Replace(invite("bobmeet", "x", "100", "", bobAtt), "VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:CANCEL\r\n", 1)
+	st, body, _ = a.req("POST", "/dav/calendars/alice/outbox/", cancel, "Content-Type", "text/calendar")
+	expect(t, st, 200, body)
+	has(t, body, "3.8;No authority")
+	_, got, _ = b.req("GET", path, "")
+	lacks(t, got, "STATUS:CANCELLED")
+
+}

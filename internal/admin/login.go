@@ -34,11 +34,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	name, pass := r.PostFormValue("username"), r.PostFormValue("password")
 	cu, cuErr := s.Store.UserByName(name)
-	if cuErr == nil && !s.acctLimiter.Allowed(codeKey(cu.ID)) {
+	// Failures count per submitted name, whether or not the account exists,
+	// and the answer is the same as for a blocked address: a lockout must not
+	// reveal which usernames exist.
+	if !s.acctLimiter.Allowed(nameKey(name)) {
 		slog.Warn("login blocked", "via", "admin", "user", name, "ip", ip)
 		obs.LoginsBlocked.Inc()
 		w.Header().Set("Retry-After", "900")
-		s.render(w, r, "login", http.StatusTooManyRequests, page{Title: "Sign in", Error: "Too many failed attempts for this account. Try again later."})
+		s.render(w, r, "login", http.StatusTooManyRequests, page{Title: "Sign in", Error: "Too many failed attempts. Try again later."})
 		return
 	}
 	if cuErr == nil && cu.TOTPEnabled && !s.codeLimiter.Allowed(codeKey(cu.ID)) {
@@ -51,10 +54,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	u, ok, passwordOK := s.Auth.VerifyLogin(name, pass, r.PostFormValue("code"))
 	if !ok {
 		s.Limiter.Fail(ip)
-		if cuErr == nil && !passwordOK {
-			// Wrong password for a known account: count against the
-			// account, whatever address it comes from.
-			s.acctLimiter.Fail(codeKey(cu.ID))
+		if !passwordOK {
+			// Wrong password: count against the name, whatever address it
+			// comes from.
+			s.acctLimiter.Fail(nameKey(name))
 		}
 		obs.LoginFailures.Inc()
 		slog.Warn("login failed", "via", "admin", "user", name, "ip", ip)
@@ -66,13 +69,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "login", http.StatusUnauthorized, page{Title: "Sign in", Error: "Wrong username, password or authentication code."})
 		return
 	}
-	s.Limiter.Reset(ip)
+	// The address's failure count is deliberately not reset on success:
+	// otherwise one valid account would let an address keep guessing
+	// passwords of other accounts without ever being blocked.
 	if err := s.startSession(w, r, u); err != nil {
 		s.fail(w, err)
 		return
 	}
 	http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 }
+
+// nameKey is the account-limiter key for a submitted username.
+func nameKey(name string) string { return "n:" + name }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, sess *session) {
 	s.Store.DeleteSession(sess.tokenHash)

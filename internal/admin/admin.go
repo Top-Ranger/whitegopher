@@ -218,7 +218,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /admin/users/{id}/2fa/disable", s.adminOnly(s.adminDisableTwoFactor))
 	mux.HandleFunc("POST /admin/users/{id}/delete", s.adminOnly(s.deleteUser))
 
-	return securityHeaders(sameOrigin(mux)), nil
+	return securityHeaders(s.sameOrigin(mux)), nil
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -233,8 +233,16 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 // sameOrigin rejects cross-origin state-changing requests. Browsers always
-// send Origin on cross-origin POSTs; requests without it (non-browsers) pass.
-func sameOrigin(next http.Handler) http.Handler {
+// send Origin on cross-origin POSTs; requests without Origin or Referer
+// (non-browsers) pass. With BaseURL set, the full origin (scheme and host)
+// must equal it; without it, the host must match the request's Host.
+func (s *Server) sameOrigin(next http.Handler) http.Handler {
+	var want *url.URL
+	if s.BaseURL != "" {
+		if u, err := url.Parse(s.BaseURL); err == nil && u.Host != "" {
+			want = u
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			origin := r.Header.Get("Origin")
@@ -243,7 +251,13 @@ func sameOrigin(next http.Handler) http.Handler {
 			}
 			if origin != "" {
 				u, err := url.Parse(origin)
-				if err != nil || u.Host != r.Host {
+				ok := err == nil
+				if ok && want != nil {
+					ok = strings.EqualFold(u.Scheme, want.Scheme) && strings.EqualFold(u.Host, want.Host)
+				} else if ok {
+					ok = u.Host != "" && u.Host == r.Host
+				}
+				if !ok {
 					http.Error(w, "cross-origin request rejected", http.StatusForbidden)
 					return
 				}

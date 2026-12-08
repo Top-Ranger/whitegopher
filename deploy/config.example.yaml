@@ -37,6 +37,7 @@ proxy:
 #   imip_require_auth: true   # see "Inbound email" in docs/deployment.md
 #   hide_attendees: false     # default for organizers: invitees don't see each other
 #   force_hide_attendees: false  # ...and make that mandatory for everyone
+#   max_emails_per_hour: 100  # emails one user can make the server send per hour (0 = unlimited)
 
 # Largest request body (and so object), and the default per-user storage quota
 # (0 = unlimited; administrators can set a quota per user in the admin UI).
