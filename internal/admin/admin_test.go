@@ -434,9 +434,12 @@ func TestSharingUI(t *testing.T) {
 	// Validation.
 	resp, b = e.post(root, "/admin/collections/"+cid+"/shares", "username", "ghost", "access", "read")
 	status(t, resp, 422, b)
-	contains(t, b, "No such user")
-	resp, b = e.post(root, "/admin/collections/"+cid+"/shares", "username", "root", "access", "read")
-	status(t, resp, 422, b)
+	contains(t, b, "cannot be shared with that user")
+	// Sharing with oneself gets the very same answer, so the form does not
+	// tell existing usernames from unknown ones.
+	resp, b2 := e.post(root, "/admin/collections/"+cid+"/shares", "username", "root", "access", "read")
+	status(t, resp, 422, b2)
+	contains(t, b2, "cannot be shared with that user")
 	resp, b = e.post(root, "/admin/collections/"+cid+"/shares", "username", "bob", "access", "admin")
 	status(t, resp, 400, b)
 	// Other users cannot manage the owner's sharing.

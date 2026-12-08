@@ -20,7 +20,7 @@ type TextMailer interface {
 // for calendar apps that do not surface the scheduling inbox. had says the
 // user already had a copy of the event before the message was applied.
 // Updates to events they already know are not mailed.
-func (s *Service) notifyLocal(to store.User, method string, itip *ical.Calendar, had bool) {
+func (s *Service) notifyLocal(to store.User, fromAddr, method string, itip *ical.Calendar, had bool) {
 	if !to.NotifyInvites || to.Email == "" {
 		return
 	}
@@ -39,6 +39,10 @@ func (s *Service) notifyLocal(to store.User, method string, itip *ical.Calendar,
 	}
 	comps := schedulable(itip)
 	if len(comps) == 0 {
+		return
+	}
+	if !s.mailAllowed(fromAddr) {
+		slog.Warn("notification mail not sent: sender over the hourly email limit", "from", fromAddr, "to", to.Email)
 		return
 	}
 	subject, body := notifyText(verb, comps[0], to.Email)

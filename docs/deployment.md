@@ -119,7 +119,9 @@ creates its tables; a database error appears there (and the service retries).
 
 White Gopher speaks plain HTTP and trusts `X-Forwarded-For`/`-Proto` only from
 the addresses in `proxy.trusted`. The proxy must forward the original `Host`
-header, allow request bodies of at least 10 MiB, and use TLS.
+header, allow request bodies of at least 10 MiB, and use TLS. When
+`admin.base_url` is set, the admin UI accepts form posts only from exactly that
+origin (scheme and host), so open it at that address.
 
 **Caddy** (simplest; gets and renews the certificate itself):
 [`deploy/Caddyfile`](../deploy/Caddyfile)

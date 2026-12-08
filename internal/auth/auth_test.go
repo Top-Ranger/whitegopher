@@ -136,6 +136,40 @@ func TestDAVLoginLimitAndLogging(t *testing.T) {
 	}
 }
 
+// A successful login must not clear the address's failures: otherwise one
+// valid account lets an address guess other accounts' passwords forever.
+func TestDAVLoginSuccessDoesNotResetAddressLimit(t *testing.T) {
+	st := storetest.New(t)
+	hash, _ := auth.HashPassword("secret")
+	st.CreateUser(store.User{Username: "alice", PasswordHash: hash})
+	st.CreateUser(store.User{Username: "bob", PasswordHash: hash})
+	a := &auth.Authenticator{Store: st, Realm: "R", Limiter: netx.NewLimiter(3, time.Minute)}
+	ts := httptest.NewServer(a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})))
+	t.Cleanup(ts.Close)
+	try := func(user, pass string) int {
+		req, _ := http.NewRequest("GET", ts.URL, nil)
+		req.SetBasicAuth(user, pass)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for i := 0; i < 2; i++ {
+		if c := try("bob", "guess"); c != 401 {
+			t.Fatalf("guess %d: %d", i, c)
+		}
+		if c := try("alice", "secret"); c != 200 {
+			t.Fatalf("own login %d: %d", i, c)
+		}
+	}
+	try("bob", "guess")
+	if c := try("bob", "secret"); c != 429 {
+		t.Fatalf("interleaved successful logins reset the address limit: %d", c)
+	}
+}
+
 func TestAppPasswords(t *testing.T) {
 	st := storetest.New(t)
 	hash, _ := auth.HashPassword("secret")

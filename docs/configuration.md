@@ -25,7 +25,8 @@ whitegopher [-config FILE] <command>
 ## File options
 
 ```yaml
-listen: ":8080"          # address to listen on; use "127.0.0.1:8080" behind a proxy
+listen: "127.0.0.1:8080" # address to listen on (default: loopback only, for use behind a TLS proxy;
+                         # ":8080" listens on every interface, in plain HTTP)
 realm: "whitegopher"     # HTTP auth realm (see below). Default whitegopher.
 base_path: "/dav"        # URL prefix of the DAV tree
 
@@ -67,6 +68,8 @@ scheduling:
                              # header (added by your receiving MTA) shows an exact dkim/spf/dmarc=pass
   hide_attendees: false      # default: invitees see only the organizer and themselves (organizers can override)
   force_hide_attendees: false  # apply that to every organizer, whatever they chose
+  max_emails_per_hour: 100   # emails one user can cause per hour (invitations to outside attendees,
+                             # notices to local users); further ones are not sent (5.1). 0 = unlimited
 
 login_limit:             # failed logins (DAV and admin UI) per client address
   failures: 10           # refuse further attempts after this many; 0 disables

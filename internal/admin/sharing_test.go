@@ -95,6 +95,8 @@ func TestPublicLinkInAdminUI(t *testing.T) {
 
 	_, b := e.do(ac, "GET", collURL, nil)
 	contains(t, b, "Create public link")
+	// The owner is warned what a link exposes before creating one.
+	contains(t, b, "email addresses of everyone invited")
 	resp, b := e.post(bc, collURL+"/public")
 	status(t, resp, 404, b) // not bob's calendar
 	if _, err := e.st.PublicLink(cid); err == nil {

@@ -63,6 +63,7 @@
   <p class="muted">A new address stops the old one from working.</p>
   {{else}}
   <p class="muted">Off. A public link is a read-only address anyone can open without a login, e.g. to publish a calendar.</p>
+  <p>Before you create one: anyone with the link can read <strong>everything</strong> in this {{if .IsCal}}calendar, including private events, notes and the names and email addresses of everyone invited{{else}}address book, including every contact's details{{end}}. Only publish what those people would agree to share.</p>
   <form method="post" action="/admin/collections/{{.ID}}/public"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Create public link</button></form>
   {{end}}
 </section>

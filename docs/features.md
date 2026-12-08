@@ -253,11 +253,12 @@ towards the sharee's availability.
   read-only link (*Collection → Public link*) that works without a login:
   `/public/<token>.ics` serves the whole calendar as one iCalendar feed to
   subscribe to, `/public/<token>.vcf` an address book as one vCard file. The
-  128-bit random token is the only credential; it can be replaced (the old
+  random token (125 bits) is the only credential; it can be replaced (the old
   address stops working) or turned off. The feed contains everything in the
   collection, attendees and notes included — the organizer's "hide attendees"
   setting applies only to scheduling messages, not to public links, so a
-  public calendar feed discloses every attendee's address. Every wrong
+  public calendar feed discloses every attendee's address. The collection page
+  warns about this before a link is created. Every wrong
   request — even a malformed token shape — counts towards the per-address
   rate limit. The rendered feed is cached in the database on access and
   invalidated by any change to the collection (name, color, objects); the
@@ -285,7 +286,9 @@ no `DAV:sharees` / `DAV:invite` properties, no administrator access level.
   account; bad-token attempts are rate limited per client address.
 - Protections: HttpOnly SameSite=Lax cookies (Secure behind HTTPS), CSRF
   tokens, cross-origin POST rejection, strict content security policy, login
-  rate limiting per client address (proxy-aware).
+  rate limiting per client address (proxy-aware) and per username (the same
+  answer whether or not the account exists), and a per-user cap on the emails
+  scheduling sends (`scheduling.max_emails_per_hour`).
 
 Limits: no audit log, no
 administrator view of other users' collections, English only.

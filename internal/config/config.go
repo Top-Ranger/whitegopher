@@ -68,6 +68,9 @@ type Scheduling struct {
 	HideAttendees bool `yaml:"hide_attendees"`
 	// ForceHideAttendees applies that to every organizer, whatever they chose.
 	ForceHideAttendees bool `yaml:"force_hide_attendees"`
+	// MaxEmailsPerHour caps the emails (invitations to outside attendees and
+	// notices to local users) one sender can cause per hour; 0 is unlimited.
+	MaxEmailsPerHour int `yaml:"max_emails_per_hour"`
 }
 
 type Sharing struct {
@@ -152,13 +155,13 @@ type DB struct {
 
 func Default() Config {
 	return Config{
-		Listen:     ":8080",
+		Listen:     "127.0.0.1:8080",
 		Realm:      "whitegopher",
 		BasePath:   "/dav",
 		Admin:      Admin{Enabled: true, Invites: "admin"},
 		SMTP:       SMTP{Port: 587},
 		Limits:     Limits{MaxRequestMiB: 10},
-		Scheduling: Scheduling{InboxRetentionDays: 90, IMIPRequireAuth: true},
+		Scheduling: Scheduling{InboxRetentionDays: 90, IMIPRequireAuth: true, MaxEmailsPerHour: 100},
 		Sharing:    Sharing{NotificationRetentionDays: 90},
 		LoginLimit: LoginLimit{Failures: 10, Window: 15 * time.Minute},
 		Proxy:      Proxy{Trusted: []string{"127.0.0.1", "::1"}},

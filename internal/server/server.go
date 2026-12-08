@@ -44,6 +44,9 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 	shares := &sharing.Service{Store: st, BasePath: basePath, RequireAccept: cfg.Sharing.RequireAccept}
 	schedSvc := sched.New(st, basePath, mailer)
 	schedSvc.HideAttendeesDefault, schedSvc.HideAttendeesForce = cfg.Scheduling.HideAttendees, cfg.Scheduling.ForceHideAttendees
+	if n := cfg.Scheduling.MaxEmailsPerHour; n > 0 {
+		schedSvc.MailLimit = netx.NewLimiter(n, time.Hour)
+	}
 	davSrv := &dav.Server{Store: st, Auth: authn, BasePath: basePath, BaseURL: cfg.Admin.BaseURL, Sharing: shares, MaxBody: cfg.Limits.MaxRequestMiB << 20, DefaultQuota: cfg.Limits.DefaultQuotaMiB << 20, Sched: schedSvc}
 
 	mux := http.NewServeMux()
@@ -92,7 +95,11 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 		Addr:              cfg.Listen,
 		Handler:           obs.Middleware(metrics, accessLog, netx.Proxies(proxies).ClientIP, mux),
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
+		// Whole-request bounds, so slow clients cannot hold connections
+		// forever; generous enough for a max-size upload on a slow link.
+		ReadTimeout:  10 * time.Minute,
+		WriteTimeout: 10 * time.Minute,
+		IdleTimeout:  2 * time.Minute,
 	}
 	// Shut down gracefully on SIGINT/SIGTERM so in-flight writes finish.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

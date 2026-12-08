@@ -15,6 +15,7 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Top-Ranger/whitegopher/internal/index"
+	"github.com/Top-Ranger/whitegopher/internal/netx"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
@@ -29,8 +30,30 @@ type Service struct {
 	// HideAttendeesDefault and HideAttendeesForce are the server-wide policy for
 	// showing invitees only the organizer and themselves (see HidesAttendees).
 	HideAttendeesDefault, HideAttendeesForce bool
+	// MailLimit caps the emails (iMIP messages and invitation notices) that
+	// one sender can cause per window, so an account cannot turn the server
+	// into a spam relay. Nil means unlimited.
+	MailLimit *netx.Limiter
 	// Now is overridable in tests.
 	Now func() time.Time
+}
+
+// mailAllowed counts one email caused by fromAddr against MailLimit and
+// reports whether it may be sent. A local sender is counted per account,
+// whichever of their addresses they use.
+func (s *Service) mailAllowed(fromAddr string) bool {
+	if s.MailLimit == nil {
+		return true
+	}
+	key := "a:" + normAddr(fromAddr)
+	if u, ok := s.lookup(fromAddr); ok {
+		key = "u:" + strconv.FormatInt(u.ID, 10)
+	}
+	if !s.MailLimit.Allowed(key) {
+		return false
+	}
+	s.MailLimit.Fail(key)
+	return true
 }
 
 // HidesAttendees reports whether invitations sent by organizer omit the other
@@ -477,10 +500,17 @@ func (s *Service) Deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 	return s.deliver(normAddr(fromAddr), normAddr(toAddr), method, itip)
 }
 
+// errNotOrganizer refuses an iTIP message for an event that belongs to
+// another organizer.
+var errNotOrganizer = errors.New("sched: sender is not the organizer of the recipient's copy")
+
 func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) string {
 	itip = s.forRecipient(fromAddr, toAddr, method, itip)
 	if to, ok := s.lookup(toAddr); ok {
-		if err := s.deliverLocal(to, fromAddr, method, itip); err != nil {
+		if err := s.deliverLocal(to, fromAddr, method, itip); errors.Is(err, errNotOrganizer) {
+			slog.Warn("scheduling message refused: sender is not the organizer", "from", fromAddr, "to", toAddr, "method", method)
+			return StatusNoAuthority
+		} else if err != nil {
 			slog.Error("scheduling delivery", "to", toAddr, "method", method, "err", err)
 			return StatusUnavailable
 		}
@@ -489,6 +519,10 @@ func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 	if strings.HasPrefix(toAddr, "mailto:") {
 		if s.Mail == nil {
 			return StatusNoScheduler
+		}
+		if !s.mailAllowed(fromAddr) {
+			slog.Warn("iMIP delivery refused: sender over the hourly email limit", "from", fromAddr, "to", toAddr)
+			return StatusUnavailable
 		}
 		if err := s.Mail.Send(Message{To: strings.TrimPrefix(toAddr, "mailto:"), From: strings.TrimPrefix(fromAddr, "mailto:"),
 			Method: method, ICS: encode(itip), Summary: summaryOf(itip)}); err != nil {
@@ -515,6 +549,12 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 		return errors.New("empty iTIP message")
 	}
 	uid := getValue(comps[0], ical.PropUID)
+	// A REQUEST or CANCEL may only touch a copy that came from the same
+	// organizer: otherwise anyone who knows a UID could rewrite or cancel
+	// another user's event, including one that user organizes.
+	if (method == "REQUEST" || method == "CANCEL") && !s.mayUpdateFrom(to, uid, fromAddr) {
+		return errNotOrganizer
+	}
 	inbox, err := s.Store.Inbox(to.ID)
 	if err != nil {
 		return err
@@ -535,7 +575,7 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 		return s.applyReply(to, itip)
 	}
 	if err == nil {
-		s.notifyLocal(to, method, itip, had)
+		s.notifyLocal(to, fromAddr, method, itip, had)
 	}
 	return err
 }
