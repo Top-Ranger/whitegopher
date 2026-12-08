@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-ical"
+
+	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
@@ -269,6 +272,15 @@ func (s *Server) objectRes(u store.User, c store.Collection, o store.Object) res
 		dav("owner"):                      hrefXML(s.principalHref(owner)),
 		dav("current-user-privilege-set"): privFor(c),
 	}}
+	// RFC 4791 2 / RFC 6352 3: the reports supported on calendar and address
+	// object resources MUST be advertised in supported-report-set.
+	if c.Special != store.SpecialNotification {
+		if c.Kind == store.KindCalendar {
+			r.props[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>")
+		} else {
+			r.props[dav("supported-report-set")] = reportSet("<A:addressbook-multiget/>", "<A:addressbook-query/>")
+		}
+	}
 	if o.Modified > 0 {
 		r.props[dav("getlastmodified")] = time.Unix(o.Modified, 0).UTC().Format(http.TimeFormat)
 	}
@@ -329,7 +341,12 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 		if !isCal {
 			return false, false
 		}
-		c.Timezone = strings.TrimSpace(it.Text)
+		// RFC 4791 5.2.10: the value must be an iCalendar object with a
+		// single valid VTIMEZONE (the valid-calendar-data precondition).
+		if !remove && !validTimezone(text) {
+			return true, false
+		}
+		c.Timezone = text
 		if remove {
 			c.Timezone = ""
 		}
@@ -353,6 +370,36 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 	return true, true
 }
 
+// validTimezone reports whether data is a valid CALDAV:calendar-timezone
+// value (RFC 4791 5.2.10): an iCalendar object with exactly one VTIMEZONE
+// component, which must carry a TZID.
+func validTimezone(data string) bool {
+	cal, err := index.Parse([]byte(data))
+	if err != nil {
+		return false
+	}
+	if v, _ := cal.Props.Text(ical.PropVersion); v != "2.0" {
+		return false
+	}
+	var tz *ical.Component
+	for _, ch := range cal.Children {
+		if ch.Name != ical.CompTimezone {
+			return false
+		}
+		if tz != nil {
+			return false
+		}
+		tz = ch
+	}
+	if tz == nil {
+		return false
+	}
+	if v, _ := tz.Props.Text(ical.PropTimezoneID); strings.TrimSpace(v) == "" {
+		return false
+	}
+	return true
+}
+
 // The collations the server supports and therefore advertises on collections
 // whose reports use text-match (RFC 4791 7.5.1, RFC 6352 8.3.1). CardDAV
 // requires i;ascii-casemap and i;unicode-casemap; both are case-insensitive
@@ -372,7 +419,12 @@ func reportSet(reports ...string) string {
 }
 
 // withData adds the calendar-data/address-data property to an object resource.
+// Notification resources hold CalendarServer XML, not calendar data, so they
+// never carry it (their body is served by GET).
 func withData(r resource, c store.Collection, o store.Object, pf propfind) resource {
+	if c.Special == store.SpecialNotification {
+		return r
+	}
 	if c.Kind == store.KindCalendar {
 		r.props[cal("calendar-data")] = esc(string(pf.calData.render(o.Data)))
 	} else {

@@ -27,28 +27,36 @@ func TestCalendarValidationEncoding(t *testing.T) {
 
 func TestCardValidation(t *testing.T) {
 	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Bob\r\nEND:VCARD\r\n"
-	if _, bad := Card([]byte(card), "c1.vcf"); bad != "" {
+	if _, bad := Card([]byte(card)); bad != "" {
 		t.Fatalf("valid card rejected: %s", bad)
 	}
 	// BOM tolerated.
-	if _, bad := Card(append([]byte{0xEF, 0xBB, 0xBF}, []byte(card)...), "c1.vcf"); bad != "" {
+	if _, bad := Card(append([]byte{0xEF, 0xBB, 0xBF}, []byte(card)...)); bad != "" {
 		t.Fatalf("BOM rejected: %s", bad)
 	}
 	// Non-UTF-8 rejected per RFC 6350 3.2.
-	if _, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:caf\xe9\r\nEND:VCARD\r\n"), "c.vcf"); bad != "<A:valid-address-data/>" {
+	if _, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:caf\xe9\r\nEND:VCARD\r\n")); bad != "<A:valid-address-data/>" {
 		t.Fatalf("non-UTF-8: got %q", bad)
 	}
 	// More than one card in one resource.
-	if _, bad := Card([]byte(card+card), "c1.vcf"); bad != "<A:valid-address-data/>" {
+	if _, bad := Card([]byte(card + card)); bad != "<A:valid-address-data/>" {
 		t.Fatalf("two cards: got %q", bad)
 	}
 	// Unsupported version.
-	if _, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:9.9\r\nUID:c\r\nFN:x\r\nEND:VCARD\r\n"), "c.vcf"); bad != "<A:valid-address-data/>" {
+	if _, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:9.9\r\nUID:c\r\nFN:x\r\nEND:VCARD\r\n")); bad != "<A:valid-address-data/>" {
 		t.Fatalf("bad version: got %q", bad)
 	}
-	// No UID falls back to the URI.
-	p, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:x\r\nEND:VCARD\r\n"), "no-uid.vcf")
-	if bad != "" || p.UID != "no-uid.vcf" {
-		t.Fatalf("uid fallback: %q %q", p.UID, bad)
+	// RFC 6352 5.1: a card without a UID is invalid data.
+	if _, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:x\r\nEND:VCARD\r\n")); bad != "<A:valid-address-data/>" {
+		t.Fatalf("missing uid: %q", bad)
+	}
+	// RFC 6350 6.1.1: FN is mandatory.
+	if _, bad := Card([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:x\r\nN:;x;;;\r\nEND:VCARD\r\n")); bad != "<A:valid-address-data/>" {
+		t.Fatalf("missing fn: %q", bad)
+	}
+	// RFC 5545 3.7: PRODID is mandatory.
+	noProd := strings.Replace(string(ev("")), "PRODID:-//t//EN\r\n", "", 1)
+	if _, bad := Calendar([]byte(noProd), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Fatalf("missing prodid: %q", bad)
 	}
 }

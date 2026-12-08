@@ -84,9 +84,11 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t 
 	case root == cal("calendar-query") && isCal:
 		s.calendarQuery(w, r, u, c, body)
 	case root == card("addressbook-query") && !isCal:
-		// RFC 6352 8.6: the request MUST include a Depth header.
-		if strings.TrimSpace(r.Header.Get("Depth")) == "" {
-			http.Error(w, "addressbook-query requires a Depth header", http.StatusBadRequest)
+		// RFC 6352 8.6: the request MUST include a Depth header of 0 or 1.
+		switch strings.ToLower(strings.TrimSpace(r.Header.Get("Depth"))) {
+		case "0", "1":
+		default:
+			http.Error(w, "addressbook-query requires Depth 0 or 1", http.StatusBadRequest)
 			return
 		}
 		s.addressbookQuery(w, r, u, c, body)
@@ -181,7 +183,7 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 	var out []resource
 	base := s.collHref(areaOf(c.Kind), u.Username, c.Slug)
 	emit := func(o store.Object) error {
-		if wantData && o.Data == nil {
+		if wantData && c.Special != store.SpecialNotification && o.Data == nil {
 			full, err := s.Store.GetObject(c.ID, o.URI)
 			if err != nil {
 				return err
@@ -380,7 +382,9 @@ func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.U
 	}
 	start, end, err := req.TimeRange.bounds()
 	if err != nil || start.IsZero() || end.IsZero() || !end.After(start) {
-		writeError(w, http.StatusForbidden, "<C:valid-filter/>")
+		// A malformed or inverted time-range is a bad request, as in
+		// calendar-query (RFC 4791 9.9, 7.10.1).
+		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
 		return
 	}
 	c.Transparent = false // asked for explicitly

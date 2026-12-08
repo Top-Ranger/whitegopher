@@ -28,7 +28,12 @@ contain exactly one of `allprop`/`propname`/`prop` gets `400` (RFC 4918 §9.1);
 only the
 properties listed here are stored, so arbitrary dead properties set with
 `PROPPATCH` — or with `MKCOL`/`MKCALENDAR`, which then fail with `403` in a `207`
-and create nothing — are refused; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
+and create nothing — are refused; `CALDAV:calendar-timezone` is accepted only
+as an iCalendar object with a single valid `VTIMEZONE` (the
+`valid-calendar-data` precondition of RFC 4791 §5.2.10), and an
+`MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
+component the server does not honor fails as a whole instead of being
+silently reinterpreted; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
 methods (the `DAV` header therefore advertises only class 1 plus the CalDAV/CardDAV
 tokens, not `3` or `access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
 root; objects are limited by `limits.max_request_mib` (10 MiB by default).
@@ -71,7 +76,8 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `text/x-vcard` — for address books), since without it the media type cannot be
   checked; anything else gets `403 supported-calendar-data` /
   `supported-address-data`. Objects are validated on `PUT`
-  (iCalendar 2.0, vCard 2.1/3.0/4.0, one UID per object, allowed component
+  (iCalendar 2.0 with the mandatory `PRODID`, vCard 2.1/3.0/4.0 with the
+  mandatory `FN` and `UID`, one UID per object, allowed component
   types; UTF-8 required — RFC 5545 §3.1 / RFC 6350 §3.2 — with a leading BOM
   tolerated, otherwise `403 valid-calendar-data` / `valid-address-data`)
   with UID-conflict detection (`no-uid-conflict`), `If-Match` /
@@ -85,11 +91,15 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `equals`, `starts-with`, `ends-with`), `sync-collection` (RFC 6578),
   `free-busy-query`. The `Depth` header is enforced where the RFCs require it:
   `sync-collection` only with `Depth: 0` (`400` otherwise, RFC 6578 3.6) and
-  `addressbook-query` only with a `Depth` header present (RFC 6352 8.6).
+  `addressbook-query` only with a `Depth` header of `0` or `1` (RFC 6352 8.6).
   Invalid filter attributes — unknown `test`/`match-type`, malformed
-  or inverted `time-range` — get `400` rather than being silently reinterpreted;
-  an unsupported collation gets `403 supported-collation` (RFC 4791 7.5,
-  RFC 6352 8.3). Collections advertise the supported collations
+  or inverted `time-range`, and constructs the RFC DTDs rule out (a CardDAV
+  `prop-filter` without any child, a `param-filter` with neither or both of
+  `is-not-defined`/`text-match`, `is-not-defined` combined with anything
+  else) — get `400` rather than being silently reinterpreted; an unsupported
+  collation gets `403 supported-collation` (RFC 4791 7.5, RFC 6352 8.3).
+  `i;ascii-casemap` folds US-ASCII letters only, `i;unicode-casemap` and the
+  default fold by Unicode case (RFC 4790/5051). Collections advertise the supported collations
   (`i;ascii-casemap`, `i;unicode-casemap`, `i;octet`; `default` means the
   case-insensitive one) via `supported-collation-set`.
 - Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`), `expand`
@@ -101,7 +111,16 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
 - `addressbook-query` honors `<limit><nresults>`: the first matches are sent
   and the collection gets `507` with `number-of-matches-within-limits`.
 - Objects carry `Last-Modified` (and `DAV:getlastmodified`); a `GET` with
-  `If-Modified-Since` and no `If-None-Match` can answer `304`.
+  `If-Modified-Since` and no `If-None-Match` can answer `304`, as can one
+  whose `If-None-Match` (weak comparison, RFC 9110 §13.1.2) matches the
+  current ETag. Deliberate: a compressing proxy (e.g. Caddy) appends
+  `-gzip`, `-br` or `-zstd` to the `ETag` it hands out (Caddy inside the
+  closing quote, `"abc-gzip"`, per RFC 9110 §8.8.3.3), so `If-None-Match`
+  (also on `PUT`) ignores those suffixes — otherwise the client would echo
+  back a validator the server never issued and conditionals would never
+  match.
+- Collections and objects both advertise their reports in
+  `supported-report-set` (RFC 4791 §2, RFC 6352 §3).
 
 Limits: the `timezone` element of a `calendar-query` is ignored, so floating
 times are matched as UTC; quotas count object data only, are checked just before a write (so
@@ -317,7 +336,10 @@ CalConnect caldavtester suite):
 - **Validation is permissive where the RFCs only say SHOULD.** Some objects
   Apple CalendarServer rejects with `403` (problem `EXDATE` combinations,
   duplicate alarms, …) are accepted; RFC 4791 §5.3.2 only requires rejecting
-  unparseable or wrong-component data.
+  unparseable or wrong-component data. The RFC 5545/6350 MUSTs are enforced:
+  `PRODID`, `FN` and `UID` must be present (`403 valid-calendar-data` /
+  `valid-address-data`), so a card without a `UID` is rejected on `PUT` — the
+  importer still keeps such objects, importing them without index data.
 - **`sync-collection` (RFC 6578) works on calendar/address book collections
   with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
   a `sync-level` other than `1` gets `400`, a missing one is treated as `1`

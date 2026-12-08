@@ -234,6 +234,29 @@ func TestReportStrictness(t *testing.T) {
 	// Invalid CardDAV filter attributes (RFC 6352 10.4/10.5).
 	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop><a:filter test="sometimes"><a:prop-filter name="FN"><a:text-match match-type="fuzzy">x</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`, "Depth", "1")
 	expect(t, st, 400, b)
+	// RFC 4791 9.7.3: a param-filter must carry is-not-defined or
+	// text-match; 9.7.2: is-not-defined excludes everything else.
+	st, b = q(`<c:prop-filter name="ATTENDEE"><c:param-filter name="CN"/></c:prop-filter>`)
+	expect(t, st, 400, b)
+	st, b = q(`<c:prop-filter name="ATTENDEE"><c:param-filter name="CN"><c:is-not-defined/><c:text-match>x</c:text-match></c:param-filter></c:prop-filter>`)
+	expect(t, st, 400, b)
+	st, b = q(`<c:prop-filter name="ATTENDEE"><c:is-not-defined/><c:text-match>x</c:text-match></c:prop-filter>`)
+	expect(t, st, 400, b)
+	// RFC 6352 10.4: a prop-filter is never empty and is-not-defined is
+	// exclusive; a param-filter carries one of the two.
+	abq := func(filter string) (int, string) {
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop>`+filter+`</a:addressbook-query>`, "Depth", "1")
+		return st, b
+	}
+	st, b = abq(`<a:filter><a:prop-filter name="FN"/></a:filter>`)
+	expect(t, st, 400, b)
+	st, b = abq(`<a:filter><a:prop-filter name="FN"><a:is-not-defined/><a:text-match>x</a:text-match></a:prop-filter></a:filter>`)
+	expect(t, st, 400, b)
+	st, b = abq(`<a:filter><a:prop-filter name="EMAIL"><a:param-filter name="TYPE"/></a:prop-filter></a:filter>`)
+	expect(t, st, 400, b)
+	// RFC 6352 8.6: addressbook-query needs Depth 0 or 1.
+	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></a:addressbook-query>`, "Depth", "2")
+	expect(t, st, 400, b)
 	// A PROPFIND body must be a DAV:propfind element.
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/w/", `<d:banana xmlns:d="DAV:"/>`, "Depth", "0")
 	expect(t, st, 400, b)

@@ -210,7 +210,7 @@ func TestFreeBusy(t *testing.T) {
 	has(t, body, "FREEBUSY;FBTYPE=BUSY:20260310T100000Z/20260310T120000Z", "FREEBUSY;FBTYPE=BUSY-TENTATIVE:20260310T150000Z/20260310T160000Z")
 	lacks(t, body, "170000Z")
 	st, body, _ = a.req("REPORT", "/dav/calendars/alice/main/", `<c:free-busy-query `+calNS+`><c:time-range start="20260310T000000Z"/></c:free-busy-query>`)
-	expect(t, st, 403, body)
+	expect(t, st, 400, body)
 
 	// Bob asks for Alice's availability through his outbox.
 	req := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VFREEBUSY\r\nUID:q1\r\nDTSTAMP:20260101T000000Z\r\n" +

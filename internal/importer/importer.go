@@ -487,7 +487,7 @@ func (im *importer) importCollection(dir, user string, owner int64, kind, encSlu
 			}
 			im.res.Events++
 		} else {
-			p, bad = index.Card(data, uri)
+			p, bad = index.Card(data)
 			if bad != "" {
 				p = index.Parsed{UID: uri, Component: "VCARD"}
 			}

@@ -45,6 +45,16 @@ func TestCalendarLifecycle(t *testing.T) {
 	expect(t, st, 201, b)
 	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/work/", "")
 	expect(t, st, 405, b)
+	// MKCALENDAR needs a CALDAV:mkcalendar body (RFC 4791 5.3.1) and every
+	// requested component must be one the server honors (RFC 4791 5.2.3):
+	// otherwise 403 in a 207, and nothing is created.
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<mkcol xmlns="DAV:"><set><prop><resourcetype><collection/></resourcetype></prop></set></mkcol>`)
+	expect(t, st, 400, b)
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav"><set><prop><c:supported-calendar-component-set><c:comp name="VFREEBUSY"/></c:supported-calendar-component-set></prop></set></c:mkcalendar>`)
+	expect(t, st, 207, b)
+	has(t, b, "403")
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/odd/", "", "Depth", "0")
+	expect(t, st, 404, b)
 
 	// Create, conditional create, update, read.
 	st, b, h := c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "text/calendar", "If-None-Match", "*")
@@ -118,6 +128,26 @@ func TestCalendarLifecycle(t *testing.T) {
 	if !strings.Contains(b, "403") || !strings.Contains(b, "424") {
 		t.Fatal(b)
 	}
+	// RFC 4791 5.2.10: calendar-timezone must be an iCalendar object with a
+	// single valid VTIMEZONE; anything else fails and is not stored.
+	st2, b = pp(`<c:calendar-timezone xmlns:c="urn:ietf:params:xml:ns:caldav">not a timezone</c:calendar-timezone>`)
+	expect(t, st2, 207, b)
+	if !strings.Contains(b, "409") {
+		t.Fatal(b)
+	}
+	tz := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n" +
+		"TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+	st2, b = pp(`<c:calendar-timezone xmlns:c="urn:ietf:params:xml:ns:caldav">` + tz + `</c:calendar-timezone>`)
+	expect(t, st2, 207, b)
+	if !strings.Contains(b, "200 OK") {
+		t.Fatal(b)
+	}
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/", `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:calendar-timezone/></prop></propfind>`, "Depth", "0")
+	expect(t, st, 207, b)
+	if !strings.Contains(b, "TZID:Europe/Berlin") {
+		t.Fatal(b)
+	}
 	_, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/", `<propfind xmlns="DAV:"><prop><displayname/></prop></propfind>`, "Depth", "0")
 	if !strings.Contains(b, "Renamed") {
 		t.Fatalf("proppatch not atomic: %s", b)
@@ -149,8 +179,16 @@ func TestAddressBook(t *testing.T) {
 	expect(t, st, 409, b)
 	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/book/c3.vcf", vcf+vcf)
 	expect(t, st, 403, b)
-	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/book/n.vcf", strings.Replace(vcf, "UID:c1\r\n", "", 1))
-	expect(t, st, 201, b) // no UID: uri is used
+	// RFC 6352 5.1: a vCard without a UID is invalid; so is one without
+	// the mandatory FN (RFC 6350 6.1.1).
+	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/book/n.vcf", strings.Replace(vcf, "UID:c1\r\n", "", 1), "Content-Type", "text/vcard")
+	expect(t, st, 403, b)
+	has(t, b, "valid-address-data")
+	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/book/n.vcf", strings.Replace(vcf, "UID:c1", "UID:c9", 1), "Content-Type", "text/vcard")
+	expect(t, st, 201, b)
+	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/book/f.vcf", strings.NewReplacer("UID:c1", "UID:c8", "FN:Bob\r\n", "").Replace(vcf), "Content-Type", "text/vcard")
+	expect(t, st, 403, b)
+	has(t, b, "valid-address-data")
 	st, b, _ = c.req("PROPFIND", "/dav/addressbooks/alice/book/c1.vcf", `<propfind xmlns="DAV:"><prop><getcontenttype/></prop></propfind>`)
 	expect(t, st, 207, b)
 	if !strings.Contains(b, "text/vcard") {
@@ -169,10 +207,14 @@ func TestLastModified(t *testing.T) {
 	if len(lm) != 1 {
 		t.Fatalf("no Last-Modified: %v", h)
 	}
+	etag := h["Etag"][0]
 	st, b, _ = c.req("GET", "/dav/calendars/alice/work/ev1.ics", "", "If-Modified-Since", lm[0])
 	expect(t, st, 304, b)
 	st, b, _ = c.req("GET", "/dav/calendars/alice/work/ev1.ics", "", "If-Modified-Since", "Mon, 01 Jan 2001 00:00:00 GMT")
 	expect(t, st, 200, b)
+	// RFC 9110 13.1.2: a matching If-None-Match gets 304 (weak comparison).
+	st, b, _ = c.req("GET", "/dav/calendars/alice/work/ev1.ics", "", "If-None-Match", "W/"+etag)
+	expect(t, st, 304, b)
 	// If-None-Match takes precedence over If-Modified-Since.
 	st, b, _ = c.req("GET", "/dav/calendars/alice/work/ev1.ics", "", "If-Modified-Since", lm[0], "If-None-Match", `"other"`)
 	expect(t, st, 200, b)
