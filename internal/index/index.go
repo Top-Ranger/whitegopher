@@ -54,6 +54,11 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	if v, _ := cal.Props.Text(ical.PropVersion); v != "2.0" {
 		return p, "<C:valid-calendar-data/>"
 	}
+	// RFC 5545 3.7: the PRODID property MUST be present in every iCalendar
+	// object, so its absence is invalid data, not merely a SHOULD-level gap.
+	if v, _ := cal.Props.Text(ical.PropProductID); strings.TrimSpace(v) == "" {
+		return p, "<C:valid-calendar-data/>"
+	}
 	if cal.Props.Get(ical.PropMethod) != nil {
 		return p, "<C:valid-calendar-object-resource/>"
 	}
@@ -177,8 +182,9 @@ func Span(c *ical.Component) (start, end time.Time, ok bool) {
 	return start, end, true
 }
 
-// Card validates a single vCard. Cards without UID get uri as UID.
-func Card(data []byte, uri string) (p Parsed, errInner string) {
+// Card validates a single vCard: RFC 6350 makes FN and UID mandatory, and
+// RFC 6352 5.1 requires every card in an address book to carry a UID.
+func Card(data []byte) (p Parsed, errInner string) {
 	if !utf8.Valid(data) {
 		return p, "<A:valid-address-data/>" // RFC 6350 3.2: content is UTF-8
 	}
@@ -194,9 +200,12 @@ func Card(data []byte, uri string) (p Parsed, errInner string) {
 		return p, "<A:valid-address-data/>"
 	}
 	p.Component = "VCARD"
+	if strings.TrimSpace(card.Value(vcard.FieldFormattedName)) == "" {
+		return p, "<A:valid-address-data/>" // RFC 6350 6.1.1: FN MUST be present
+	}
 	p.UID = strings.TrimSpace(card.Value(vcard.FieldUID))
 	if p.UID == "" {
-		p.UID = uri
+		return p, "<A:valid-address-data/>" // RFC 6352 5.1: a card MUST have a UID
 	}
 	return p, ""
 }

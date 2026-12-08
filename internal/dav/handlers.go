@@ -32,14 +32,12 @@ func etagMatcher(header string) func(string) bool {
 }
 
 // weakETagMatcher implements If-None-Match list semantics (weak comparison):
-// a W/ prefix on either side is ignored. Suffix "-zstd", "-br" and "-gzip" (Caddy) are ignored, too.
+// a W/ prefix on either side is ignored. Values are compared as issued by
+// this server; validators mutated by intermediaries do not match.
 func weakETagMatcher(header string) func(string) bool {
 	return func(etag string) bool {
 		for _, v := range strings.Split(header, ",") {
 			v = strings.TrimPrefix(strings.TrimSpace(v), "W/")
-			v = strings.TrimSuffix(v, "-gzip")
-			v = strings.TrimSuffix(v, "-br")
-			v = strings.TrimSuffix(v, "-zstd")
 			if v == "*" || v == `"`+etag+`"` {
 				return true
 			}
@@ -79,8 +77,13 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	// An empty body is allowed; otherwise it must be a mkcol/mkcalendar element.
-	if root != (xml.Name{}) && root != dav("mkcol") && root != cal("mkcalendar") {
+	// An empty body is allowed; otherwise the root element must match the
+	// method (RFC 4918 9.3 for MKCOL, RFC 4791 5.3.1 for MKCALENDAR).
+	want := dav("mkcol")
+	if r.Method == "MKCALENDAR" {
+		want = cal("mkcalendar")
+	}
+	if root != (xml.Name{}) && root != want {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -101,16 +104,30 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 					unsettable = append(unsettable, it.XMLName)
 					continue
 				}
+				// Every requested component must be one this server can
+				// honor; anything else fails the whole property instead of
+				// being silently dropped (RFC 4791 5.2.3, 5.3.1).
 				var names []string
+				unknown := len(it.Children) == 0
 				for _, ch := range it.Children {
 					switch n := strings.ToUpper(ch.Name); n {
 					case "VEVENT", "VTODO", "VJOURNAL":
 						names = append(names, n)
+					default:
+						unknown = true
 					}
+				}
+				if unknown || len(names) == 0 {
+					unsettable = append(unsettable, it.XMLName)
+					continue
 				}
 				c.Components = strings.Join(names, ",")
 			default:
-				if known, _ := applyProp(&c, it, false); !known {
+				// Both properties we do not store and values we reject
+				// (e.g. a calendar-timezone that is not a valid
+				// VTIMEZONE, RFC 4791 5.2.10) fail with 403 in a 207,
+				// and nothing is created.
+				if known, ok := applyProp(&c, it, false); !known || !ok {
 					unsettable = append(unsettable, it.XMLName)
 				}
 			}
@@ -265,6 +282,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	if o.ScheduleTag != "" {
 		h.Set("Schedule-Tag", `"`+o.ScheduleTag+`"`)
 	}
+	// RFC 9110 13.1.2: a GET/HEAD whose If-None-Match matches the current
+	// entity tag MUST be answered with 304 (carrying the ETag).
+	if weakETagMatcher(r.Header.Get("If-None-Match"))(o.ETag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	if o.Modified > 0 {
 		mod := time.Unix(o.Modified, 0).UTC()
 		h.Set("Last-Modified", mod.Format(http.TimeFormat))
@@ -326,7 +349,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	if isCal {
 		p, bad = index.Calendar(data, strings.Split(c.Components, ","))
 	} else {
-		p, bad = index.Card(data, t.uri)
+		p, bad = index.Card(data)
 	}
 	if bad != "" {
 		writeError(w, http.StatusForbidden, bad)

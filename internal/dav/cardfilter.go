@@ -54,8 +54,21 @@ func (f cardFilterSpec) validate() error {
 				return err
 			}
 		}
+		// RFC 6352 10.4.2: a prop-filter is either is-not-defined or some
+		// combination of text-match and param-filter, and is never empty.
+		if pf.IsNotDefined != nil && (len(pf.TextMatches) > 0 || len(pf.ParamFilters) > 0) {
+			return errInvalidFilter
+		}
+		if pf.IsNotDefined == nil && len(pf.TextMatches) == 0 && len(pf.ParamFilters) == 0 {
+			return errInvalidFilter
+		}
 		for _, pr := range pf.ParamFilters {
 			if pr.Name == "" {
+				return errInvalidFilter
+			}
+			// RFC 6352 10.4.3: a param-filter is either is-not-defined
+			// or a text-match, never neither nor both.
+			if (pr.IsNotDefined == nil) == (pr.TextMatch == nil) {
 				return errInvalidFilter
 			}
 			if pr.TextMatch != nil {
@@ -76,10 +89,7 @@ type cardTextMatch struct {
 }
 
 func (tm cardTextMatch) matches(value string) bool {
-	a, b := value, tm.Text
-	if tm.Collation != "i;octet" {
-		a, b = strings.ToLower(a), strings.ToLower(b)
-	}
+	a, b := foldFor(tm.Collation, value), foldFor(tm.Collation, tm.Text)
 	var ok bool
 	switch tm.MatchType {
 	case "equals":

@@ -43,6 +43,11 @@ func (pf propFilter) validate() error {
 	if pf.Name == "" {
 		return errInvalidFilter
 	}
+	// RFC 4791 9.7.2: is-not-defined is exclusive with time-range,
+	// text-match and param-filter.
+	if pf.IsNotDefined != nil && (pf.TimeRange != nil || pf.TextMatch != nil || len(pf.ParamFilters) > 0) {
+		return errInvalidFilter
+	}
 	if pf.TimeRange != nil {
 		if err := pf.TimeRange.validate(); err != nil {
 			return err
@@ -55,6 +60,11 @@ func (pf propFilter) validate() error {
 	}
 	for _, pr := range pf.ParamFilters {
 		if pr.Name == "" {
+			return errInvalidFilter
+		}
+		// RFC 4791 9.7.3: a param-filter contains either is-not-defined
+		// or a text-match, never neither nor both.
+		if (pr.IsNotDefined == nil) == (pr.TextMatch == nil) {
 			return errInvalidFilter
 		}
 		if pr.TextMatch != nil {
@@ -136,11 +146,27 @@ type compFilter struct {
 	CompFilters  []compFilter `xml:"urn:ietf:params:xml:ns:caldav comp-filter"`
 }
 
-func (tm *textMatch) matches(value string) bool {
-	a, b := value, tm.Text
-	if tm.Collation != "i;octet" {
-		a, b = strings.ToLower(a), strings.ToLower(b)
+// foldFor returns s folded for a collation: i;octet compares octets,
+// i;ascii-casemap folds only US-ASCII letters (RFC 4790 3.2), and
+// i;unicode-casemap plus the server default fold by Unicode case (simple
+// case folding, approximated by the simple lowercase mapping).
+func foldFor(collation, s string) string {
+	if collation == "i;octet" {
+		return s
 	}
+	if collation == "i;ascii-casemap" {
+		return strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, s)
+	}
+	return strings.ToLower(s)
+}
+
+func (tm *textMatch) matches(value string) bool {
+	a, b := foldFor(tm.Collation, value), foldFor(tm.Collation, tm.Text)
 	return strings.Contains(a, b) != (tm.Negate == "yes")
 }
 
