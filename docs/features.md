@@ -113,7 +113,11 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
 - Objects carry `Last-Modified` (and `DAV:getlastmodified`); a `GET` with
   `If-Modified-Since` and no `If-None-Match` can answer `304`, as can one
   whose `If-None-Match` (weak comparison, RFC 9110 §13.1.2) matches the
-  current ETag.
+  current ETag. Deliberate: a compressing proxy (e.g. Caddy) appends
+  `-gzip`, `-br` or `-zstd` to the `ETag` it hands out, so `If-None-Match`
+  (also on `PUT`) ignores those suffixes — otherwise the client would echo
+  back a validator the server never issued and conditionals would never
+  match.
 - Collections and objects both advertise their reports in
   `supported-report-set` (RFC 4791 §2, RFC 6352 §3).
 

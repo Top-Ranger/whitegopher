@@ -129,9 +129,13 @@ func TestWeakETagMatcher(t *testing.T) {
 	if !weakETagMatcher("*")("anything") {
 		t.Error("* must match any etag")
 	}
-	// Validators mutated by an intermediary must not match (no Caddy-style
-	// suffix stripping).
-	if weakETagMatcher(`"abc-zstd"`)(`"abc"`) || weakETagMatcher(`"abc-br"`)(`"abc"`) {
-		t.Error("mutated validator matched")
+	// A compressing proxy (e.g. Caddy) appends "-gzip", "-br" or "-zstd"
+	// after the closing quote of the ETag it hands out; the client echoes
+	// that back, so the suffixes are ignored deliberately.
+	if !weakETagMatcher(`"abc"-zstd`)(`abc`) || !weakETagMatcher(`"abc"-br`)(`abc`) || !weakETagMatcher(`"abc"-gzip`)(`abc`) {
+		t.Error("proxy-suffixed validator must match")
+	}
+	if weakETagMatcher(`"abc"-xyz`)(`abc`) {
+		t.Error("unrelated suffix matched")
 	}
 }
