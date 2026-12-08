@@ -261,6 +261,22 @@ func TestExplicitOutboxDelivery(t *testing.T) {
 	expect(t, st, 200, mine)
 }
 
+func TestOutboxMethodWhitelist(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a := e.alice
+	base := invite("m1", "Method", "0", "", bobAtt)
+	// A METHOD outside the iTIP set, with an embedded CR, is refused.
+	forged := strings.Replace(base, "VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:REQUEST\rBcc:evil@example.org\r\n", 1)
+	st, body, _ := a.req("POST", "/dav/calendars/alice/outbox/", forged, "Content-Type", "text/calendar")
+	expect(t, st, 403, body)
+	has(t, body, "valid-scheduling-message")
+	// A genuine iTIP method other than REQUEST is still accepted.
+	counter := strings.Replace(base, "VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:COUNTER\r\n", 1)
+	st, body, _ = a.req("POST", "/dav/calendars/alice/outbox/", counter, "Content-Type", "text/calendar")
+	expect(t, st, 200, body)
+	has(t, body, "mailto:bob@example.com", "2.0;Success")
+}
+
 func TestSchedulingDiscovery(t *testing.T) {
 	e := newSchedEnv(t, nil)
 	b := e.bob
