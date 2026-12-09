@@ -13,10 +13,6 @@ The checklist, test data and seed script are in
 [client-testing.md](client-testing.md). Fix whatever surfaces. This is the biggest open risk (scheduling and Apple
 sharing especially), and the results decide the order of everything below.
 
-## Also open
-
-- Verify on MySQL 8 (development and the test suite use MariaDB).
-
 ## Not planned
 
 - SQLite or Postgres as the server's database.
