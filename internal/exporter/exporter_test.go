@@ -61,7 +61,7 @@ type metaFile struct {
 
 func seed(t *testing.T, st *store.Store) (alice, bob store.User) {
 	t.Helper()
-	aliceID, err := st.CreateUser(store.User{Username: "alice", DisplayName: "Alice A", Email: "a@example.com", PasswordHash: "hash", TOTPSecret: "secret", TOTPEnabled: true})
+	aliceID, err := st.CreateUserFull(store.User{Username: "alice", DisplayName: "Alice A", Email: "a@example.com", PasswordHash: "hash", TOTPSecret: "secret", TOTPEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -215,7 +215,7 @@ type Invite struct {
 // PendingInvites lists the shares waiting for the user to accept.
 func (s *Store) PendingInvites(userID int64) ([]Invite, error) {
 	rows, err := s.DB.Query(`SELECT `+shareColsQ("sh")+`, c.id, c.owner_id, c.kind, c.slug, c.display_name, c.description, c.color, c.sort_order, c.components, c.timezone, c.special, c.transparent,
-		u.username, u.display_name, u.email
+		u.username, u.display_name, COALESCE(u.email, '') AS email
 		FROM collection_shares sh JOIN collections c ON c.id = sh.collection_id JOIN users u ON u.id = c.owner_id
 		WHERE sh.user_id = ? AND sh.state = ? ORDER BY sh.id`, userID, SharePending)
 	if err != nil {
@@ -332,7 +332,7 @@ func (s *Store) ListReceivedShares(userID int64) ([]ReceivedShare, error) {
 func (s *Store) Sharees(collectionID int64) ([]Sharee, error) {
 	rows, err := s.DB.Query(
 		`SELECT `+shareColsQ("sh")+`,
-		        u.username, u.display_name, u.email
+		        u.username, u.display_name, COALESCE(u.email, '') AS email
 		 FROM collection_shares sh JOIN users u ON u.id = sh.user_id
 		 WHERE sh.collection_id = ? ORDER BY u.username`, collectionID)
 	if err != nil {

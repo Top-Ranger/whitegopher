@@ -50,7 +50,7 @@ func TestCalendarLifecycle(t *testing.T) {
 	// otherwise 403 in a 207, and nothing is created.
 	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<mkcol xmlns="DAV:"><set><prop><resourcetype><collection/></resourcetype></prop></set></mkcol>`)
 	expect(t, st, 400, b)
-	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav"><set><prop><c:supported-calendar-component-set><c:comp name="VFREEBUSY"/></c:supported-calendar-component-set></prop></set></c:mkcalendar>`)
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><c:supported-calendar-component-set><c:comp name="VFREEBUSY"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`)
 	expect(t, st, 207, b)
 	has(t, b, "403")
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/odd/", "", "Depth", "0")
