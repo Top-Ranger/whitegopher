@@ -144,7 +144,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 			default:
 				// Both properties we do not store and values we reject
 				// (e.g. a calendar-timezone that is not a valid
-				// VTIMEZONE, RFC 4791 5.2.10) fail with 403 in a 207,
+				// VTIMEZONE, RFC 4791 5.2.2) fail with 403 in a 207,
 				// and nothing is created.
 				if known, ok := applyProp(&c, it, false); !known || !ok {
 					unsettable = append(unsettable, it.XMLName)

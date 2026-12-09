@@ -341,8 +341,9 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 		if !isCal {
 			return false, false
 		}
-		// RFC 4791 5.2.10: the value must be an iCalendar object with a
-		// single valid VTIMEZONE (the valid-calendar-data precondition).
+		// RFC 4791 5.2.2: the value must be an iCalendar object with a
+		// single valid VTIMEZONE (the valid-calendar-data precondition,
+		// RFC 4791 5.3.2.1).
 		if !remove && !validTimezone(text) {
 			return true, false
 		}
@@ -371,7 +372,7 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 }
 
 // validTimezone reports whether data is a valid CALDAV:calendar-timezone
-// value (RFC 4791 5.2.10): an iCalendar object with exactly one VTIMEZONE
+// value (RFC 4791 5.2.2): an iCalendar object with exactly one VTIMEZONE
 // component, which must carry a TZID.
 func validTimezone(data string) bool {
 	cal, err := index.Parse([]byte(data))

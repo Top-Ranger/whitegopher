@@ -47,28 +47,47 @@ const tzICS = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n" +
 	"TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
 
 func TestValidTimezone(t *testing.T) {
-	if !validTimezone(tzICS) {
-		t.Fatal("valid calendar-timezone rejected")
-	}
 	dup := strings.Replace(tzICS, "END:VCALENDAR", "BEGIN:VTIMEZONE\r\nTZID:X\r\nEND:VTIMEZONE\r\nEND:VCALENDAR", 1)
 	extra := strings.Replace(tzICS, "END:VCALENDAR", "BEGIN:VEVENT\r\nUID:x\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
-	bad := []string{
+	accepted := []string{
+		tzICS,
+		// A leading BOM is tolerated, as everywhere (deliberate divergence).
+		"\xEF\xBB\xBF" + tzICS,
+		// Property and component names are case-insensitive (RFC 5545 3.1).
+		"begin:vcalendar\r\nversion:2.0\r\nbegin:vtimezone\r\ntzid:Europe/Berlin\r\nend:vtimezone\r\nend:vcalendar\r\n",
+		// LF-only line endings are tolerated.
+		"BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VTIMEZONE\nTZID:Europe/Berlin\nEND:VTIMEZONE\nEND:VCALENDAR\n",
+		// PRODID is not required in a calendar-timezone value, even though
+		// RFC 5545 3.4 requires it in iCalendar objects generally: real
+		// clients omit it here.
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+		// TZID may carry parameters (e.g. X-LIC-LOCATION).
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID;X-LIC-LOCATION=America/New_York:America/New_York\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+		// Folded content lines are unfolded before parsing (RFC 5545 3.1).
+		"BEGIN:VCALENDAR\r\nVERSION:2.\r\n 0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+		// A DAYLIGHT-only VTIMEZONE is fine.
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:DAYLIGHT\r\nDTSTART:19870405T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+	}
+	for _, g := range accepted {
+		if !validTimezone(g) {
+			t.Errorf("valid calendar-timezone rejected: %q", g)
+		}
+	}
+	rejected := []string{
 		"",
 		"not an iCalendar object",
-		"BEGIN:VTIMEZONE\r\nTZID:X\r\nEND:VTIMEZONE\r\n",        // not an iCalendar object
-		strings.Replace(tzICS, "TZID:Europe/Berlin\r\n", "", 1), // VTIMEZONE without TZID
-		strings.Replace(tzICS, "VERSION:2.0\r\n", "", 1),        // no VERSION
+		"BEGIN:VTIMEZONE\r\nTZID:X\r\nEND:VTIMEZONE\r\n",         // not an iCalendar object
+		strings.Replace(tzICS, "TZID:Europe/Berlin\r\n", "", 1),  // VTIMEZONE without TZID
+		strings.Replace(tzICS, "TZID:Europe/Berlin", "TZID:", 1), // empty TZID
+		strings.Replace(tzICS, "VERSION:2.0\r\n", "", 1),         // no VERSION
+		strings.Replace(tzICS, "VERSION:2.0", "VERSION:1.0", 1),  // wrong VERSION
 		dup,   // two VTIMEZONE components
 		extra, // a component beside the VTIMEZONE
 	}
-	for _, b := range bad {
+	for _, b := range rejected {
 		if validTimezone(b) {
 			t.Errorf("calendar-timezone accepted: %q", b)
 		}
-	}
-	// A leading BOM is tolerated, as everywhere (deliberate divergence).
-	if !validTimezone("\xEF\xBB\xBF" + tzICS) {
-		t.Error("calendar-timezone with BOM rejected")
 	}
 }
 
