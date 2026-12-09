@@ -128,7 +128,7 @@ func TestCalendarLifecycle(t *testing.T) {
 	if !strings.Contains(b, "403") || !strings.Contains(b, "424") {
 		t.Fatal(b)
 	}
-	// RFC 4791 5.2.10: calendar-timezone must be an iCalendar object with a
+	// RFC 4791 5.2.2: calendar-timezone must be an iCalendar object with a
 	// single valid VTIMEZONE; anything else fails and is not stored.
 	st2, b = pp(`<c:calendar-timezone xmlns:c="urn:ietf:params:xml:ns:caldav">not a timezone</c:calendar-timezone>`)
 	expect(t, st2, 207, b)

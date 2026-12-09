@@ -29,8 +29,7 @@ only the
 properties listed here are stored, so arbitrary dead properties set with
 `PROPPATCH` — or with `MKCOL`/`MKCALENDAR`, which then fail with `403` in a `207`
 and create nothing — are refused; `CALDAV:calendar-timezone` is accepted only
-as an iCalendar object with a single valid `VTIMEZONE` (the
-`valid-calendar-data` precondition of RFC 4791 §5.2.10), and an
+as an iCalendar object with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
 `MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
 component the server does not honor fails as a whole instead of being
 silently reinterpreted; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
