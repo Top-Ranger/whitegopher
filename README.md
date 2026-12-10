@@ -86,6 +86,10 @@ WHITEGOPHER_TEST_MYSQL_DSN='root@tcp(127.0.0.1:3306)/' go test -p 1 ./...
 `internal/index` and `internal/sched` need no database.) Use `-race` when
 touching concurrency.
 
+Tests are part of the change, not a follow-up: a bug fix must include a
+regression test that would have caught the bug, and a new feature must include
+tests covering its behavior.
+
 The server stores everything in MySQL/MariaDB. MySQL 8 is tested — the suite
 runs green on MySQL 8.0 — but MariaDB is the database we develop against and
 support to the fullest.
