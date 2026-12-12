@@ -1,9 +1,13 @@
 package dav_test
 
 import (
+	"bufio"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -134,10 +138,16 @@ func TestSiteRoot(t *testing.T) {
 func TestOptionsStar(t *testing.T) {
 	ts := newServer(t)
 	// RFC 9110 9.3.7: OPTIONS * answers 200 with DAV and Allow headers.
-	req, _ := http.NewRequest("OPTIONS", ts.URL+"/", nil)
-	req.RequestURI = "*"
-	req.URL.Path = "*"
-	resp, err := http.DefaultClient.Do(req)
+	// Go's http.Client cannot send an asterisk-form request-target, so use
+	// a raw TCP connection.
+	u, _ := url.Parse(ts.URL)
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "OPTIONS * HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", u.Host)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "OPTIONS"})
 	if err != nil {
 		t.Fatal(err)
 	}

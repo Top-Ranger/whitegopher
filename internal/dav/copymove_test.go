@@ -40,37 +40,38 @@ func TestCopyMoveObjects(t *testing.T) {
 		"Destination", c.url+"/dav/calendars/alice/dst/copy1.ics", "Overwrite", "T")
 	expect(t, st, 204, b)
 
-	// MOVE to a new URI: 201, source is gone.
-	st, b, _ = c.req("MOVE", "/dav/calendars/alice/src/ev1.ics", "",
+	// MOVE to a new URI in a different collection (dst already has UID
+	// ev1 from the COPY above, so use a fresh source with a different UID).
+	ics2 := strings.Replace(ics, "UID:ev1", "UID:ev2", 1)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/src/ev2.ics", ics2)
+	expect(t, st, 201, b)
+	st, b, _ = c.req("MOVE", "/dav/calendars/alice/src/ev2.ics", "",
 		"Destination", c.url+"/dav/calendars/alice/dst/moved.ics")
 	expect(t, st, 201, b)
-	st, b, _ = c.req("GET", "/dav/calendars/alice/src/ev1.ics", "")
+	st, b, _ = c.req("GET", "/dav/calendars/alice/src/ev2.ics", "")
 	expect(t, st, 404, b)
 	st, b, _ = c.req("GET", "/dav/calendars/alice/dst/moved.ics", "")
 	expect(t, st, 200, b)
 
 	// Missing Destination header -> 400.
-	st, b, _ = c.req("PUT", "/dav/calendars/alice/src/ev2.ics", ics)
-	expect(t, st, 409, b) // UID conflict with moved? No: different URI, same UID
-	// Actually ev2.ics with same UID ev1 -> 409. Use a different UID.
-	ics2 := strings.Replace(ics, "UID:ev1", "UID:ev2", 1)
-	st, b, _ = c.req("PUT", "/dav/calendars/alice/src/ev2.ics", ics2)
+	ics3 := strings.Replace(ics, "UID:ev1", "UID:ev3", 1)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/src/ev3.ics", ics3)
 	expect(t, st, 201, b)
-	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev2.ics", "")
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev3.ics", "")
 	expect(t, st, 400, b)
 
 	// Same source and destination -> 403 (RFC 4918 9.9.4).
-	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev2.ics", "",
-		"Destination", c.url+"/dav/calendars/alice/src/ev2.ics")
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev3.ics", "",
+		"Destination", c.url+"/dav/calendars/alice/src/ev3.ics")
 	expect(t, st, 403, b)
 
 	// Destination outside this user's tree -> 403.
-	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev2.ics", "",
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev3.ics", "",
 		"Destination", c.url+"/dav/calendars/bob/cal/x.ics")
 	expect(t, st, 403, b)
 
 	// Destination on another origin -> 400.
-	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev2.ics", "",
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev3.ics", "",
 		"Destination", "http://evil.example.com/dav/calendars/alice/dst/x.ics")
 	expect(t, st, 400, b)
 
@@ -87,13 +88,13 @@ func TestCopyMoveObjects(t *testing.T) {
 		<resourcetype><collection/><c:addressbook/></resourcetype>
 		<displayname>AB</displayname></prop></set></mkcol>`)
 	expect(t, st, 201, b)
-	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev2.ics", "",
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/ev3.ics", "",
 		"Destination", c.url+"/dav/addressbooks/alice/ab/ev.ics")
 	expect(t, st, 403, b)
 
 	// MOVE with If-Match on stale etag -> 412.
-	st, b, _ = c.req("MOVE", "/dav/calendars/alice/src/ev2.ics", "",
-		"Destination", c.url+"/dav/calendars/alice/dst/ev2moved.ics", "If-Match", `"stale"`)
+	st, b, _ = c.req("MOVE", "/dav/calendars/alice/src/ev3.ics", "",
+		"Destination", c.url+"/dav/calendars/alice/dst/ev3moved.ics", "If-Match", `"stale"`)
 	expect(t, st, 412, b)
 }
 
