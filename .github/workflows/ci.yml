@@ -21,7 +21,7 @@ jobs:
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -29,3 +29,48 @@ jobs:
         env:
           WHITEGOPHER_TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/
         run: make test
+
+  # Black-box conformance run: caldavtest (Top-Ranger/caldavtest) against a
+  # live server. Any FAIL fails the build; SKIPs are fine (optional features
+  # the server does not advertise are skipped by design).
+  caldavtest:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: Top-Ranger/caldavtest
+          path: caldavtest
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build whitegopher and caldavtest
+        run: |
+          make build
+          cd caldavtest && go build -o caldavtest ./cmd/caldavtest
+      - name: Create database and test user
+        run: |
+          mysql -h 127.0.0.1 -u root -e "CREATE DATABASE whitegopher CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
+          echo 'ci-test-pass-123' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -admin -email ci@example.com alice
+      - name: Start server
+        run: |
+          WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' nohup ./whitegopher serve > whitegopher.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
+      - name: Run caldavtest
+        timeout-minutes: 10
+        run: |
+          ./caldavtest/caldavtest -server http://127.0.0.1:8080 -user alice -pass ci-test-pass-123 | tee caldavtest.log
+          tail -1 caldavtest.log
+          if grep -q '^FAIL' caldavtest.log; then
+            echo '::error::caldavtest recorded failures (see caldavtest.log)'
+            exit 1
+          fi

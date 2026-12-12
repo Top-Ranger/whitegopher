@@ -47,6 +47,20 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 		return nil, ErrInvalidMessage
 	}
 	first := comps[0]
+	// RFC 5546 3.2: every iTIP message MUST carry a UID in its component.
+	if getValue(first, ical.PropUID) == "" {
+		return nil, ErrInvalidMessage
+	}
+	// RFC 5545 3.6.1/3.6.2: DTEND and DURATION (VEVENT) resp. DUE and
+	// DURATION (VTODO) are mutually exclusive.
+	for _, c := range comps {
+		if c.Name == ical.CompEvent && c.Props.Get(ical.PropDateTimeEnd) != nil && c.Props.Get(ical.PropDuration) != nil {
+			return nil, ErrInvalidMessage
+		}
+		if c.Name == ical.CompToDo && c.Props.Get(ical.PropDue) != nil && c.Props.Get(ical.PropDuration) != nil {
+			return nil, ErrInvalidMessage
+		}
+	}
 
 	var sender string
 	var defaults []string
@@ -89,7 +103,8 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 
 	var out []OutboxResult
 	if first.Name == ical.CompFreeBusy {
-		if method != "REQUEST" {
+		// RFC 5546 3.2.1 (free-busy REQUEST) and 3.2.3 (VFREEBUSY REPLY).
+		if method != "REQUEST" && method != "REPLY" {
 			return nil, ErrInvalidMessage
 		}
 		start, e1 := dateTime(first, ical.PropDateTimeStart)

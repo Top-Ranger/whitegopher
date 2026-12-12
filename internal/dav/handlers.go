@@ -108,12 +108,18 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 	}
 
 	c := store.Collection{OwnerID: u.ID, Kind: kind, Slug: t.slug}
-	typed := r.Method == "MKCALENDAR" // MKCOL must state the resource type
+	// The resource type must be stated in the body for MKCOL; MKCALENDAR
+	// defaults to a calendar when the body is empty or states no
+	// resourcetype, but a resourcetype that lacks CALDAV:calendar is rejected
+	// (RFC 4791 5.3.1, RFC 4918 9.3).
+	typed := r.Method == "MKCALENDAR" && root == (xml.Name{})
+	sawResourcetype := false
 	var unsettable []xml.Name
 	for _, set := range pu.Set {
 		for _, it := range set.Prop.Items {
 			switch it.XMLName {
 			case dav("resourcetype"):
+				sawResourcetype = true
 				for _, ch := range it.Children {
 					typed = typed || (kind == store.KindCalendar && ch.XMLName == cal("calendar")) ||
 						(kind == store.KindAddressBook && ch.XMLName == card("addressbook"))
@@ -151,6 +157,9 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				}
 			}
 		}
+	}
+	if !typed && r.Method == "MKCALENDAR" && !sawResourcetype {
+		typed = true // body without resourcetype: default calendar
 	}
 	if !typed {
 		writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
@@ -431,6 +440,8 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	case errors.As(err, &conflict):
+		// RFC 4791 1.3/5.3.2.1: a failed precondition is 403 or 409; this
+		// server reports the UID collision as 409 with CALDAV/A:no-uid-conflict.
 		ns := "C"
 		if !isCal {
 			ns = "A"
@@ -602,6 +613,147 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// copyMove implements COPY and MOVE (RFC 4918 9.8/9.9) for object resources.
+// Collection COPY/MOVE is a documented limit and gets 405.
+func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, t target) {
+	if t.n != 4 {
+		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
+		http.Error(w, "COPY/MOVE is only implemented for objects", http.StatusMethodNotAllowed)
+		return
+	}
+	src, ok := s.lookupCollection(w, r, u, t)
+	if !ok {
+		return
+	}
+	obj, err := s.Store.GetObject(src.ID, t.uri)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	// Destination (RFC 4918 10.3): an absolute URI on this origin or an
+	// absolute path; anything else is a bad request.
+	dstHdr := strings.TrimSpace(r.Header.Get("Destination"))
+	if dstHdr == "" {
+		http.Error(w, "missing Destination header", http.StatusBadRequest)
+		return
+	}
+	dstURL, err := url.Parse(dstHdr)
+	if err != nil || dstURL.Path == "" {
+		http.Error(w, "bad Destination header", http.StatusBadRequest)
+		return
+	}
+	if dstURL.Host != "" && !strings.EqualFold(dstURL.Host, r.Host) {
+		http.Error(w, "Destination on another origin", http.StatusBadRequest)
+		return
+	}
+	rel := strings.Trim(strings.TrimPrefix(dstURL.Path, s.BasePath), "/")
+	parts := strings.Split(rel, "/")
+	if len(parts) != 4 || parts[0] == "" {
+		http.Error(w, "Destination must name an object in a collection", http.StatusBadRequest)
+		return
+	}
+	dt := target{n: 4, area: parts[0], user: parts[1], slug: parts[2], uri: parts[3]}
+	if dt.area != t.area || dt.user != u.Username || !validURI(dt.slug) || !validURI(dt.uri) {
+		http.Error(w, "Destination outside this user's tree", http.StatusForbidden)
+		return
+	}
+	if dt.slug == t.slug && dt.uri == t.uri {
+		// RFC 4918 9.9.4: source and destination identical is a 403.
+		http.Error(w, "source and destination are the same", http.StatusForbidden)
+		return
+	}
+	dc, ok := s.collectionForWrite(w, r, u, dt)
+	if !ok {
+		return
+	}
+	// The destination collection must be of the same kind: an event cannot
+	// live in an address book and vice versa (RFC 4791 4.1, RFC 6352 5.1).
+	if dc.Kind != src.Kind || dc.Special != "" {
+		http.Error(w, "destination collection has a different resource type", http.StatusForbidden)
+		return
+	}
+	if dc.Access == store.AccessRead {
+		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
+		return
+	}
+
+	overwrite := true
+	if ov := strings.TrimSpace(r.Header.Get("Overwrite")); ov != "" {
+		overwrite = strings.EqualFold(ov, "T")
+	}
+	_, dstErr := s.Store.GetObject(dc.ID, dt.uri)
+	dstExists := dstErr == nil
+	if dstErr != nil && !errors.Is(dstErr, store.ErrNotFound) {
+		s.fail(w, r, dstErr)
+		return
+	}
+	if dstExists && !overwrite {
+		// RFC 4918 10.6: Overwrite: F on an existing destination is 412.
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
+	if !s.withinQuota(w, r, u, dc, dt.uri, int64(len(obj.Data))) {
+		return
+	}
+
+	// Re-validate the payload against the destination's component set.
+	var p index.Parsed
+	var bad string
+	if dc.Kind == store.KindCalendar {
+		p, bad = index.Calendar(obj.Data, strings.Split(dc.Components, ","))
+	} else {
+		p, bad = index.Card(obj.Data)
+	}
+	if bad != "" {
+		writeError(w, http.StatusForbidden, bad)
+		return
+	}
+
+	no := store.Object{
+		CollectionID: dc.ID, URI: dt.uri, UID: p.UID, ETag: index.ETag(obj.Data), Data: obj.Data,
+		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
+	}
+	created, err := s.Store.PutObject(no, store.PutCond{})
+	var conflict *store.UIDConflictError
+	switch {
+	case errors.As(err, &conflict):
+		ns := "C"
+		if dc.Kind != store.KindCalendar {
+			ns = "A"
+		}
+		href := s.collHref(areaOf(dc.Kind), u.Username, dc.Slug) + conflict.URI
+		writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
+		return
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	}
+
+	if r.Method == "MOVE" {
+		var m func(string) bool
+		if h := r.Header.Get("If-Match"); h != "" {
+			m = etagMatcher(h)
+		}
+		if err := s.Store.DeleteObject(src.ID, t.uri, m); errors.Is(err, store.ErrPrecondition) {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if !created {
+		w.WriteHeader(http.StatusNoContent)
+	} else {
+		w.WriteHeader(http.StatusCreated)
+	}
 }
 
 // inboxDefault validates a schedule-default-calendar-URL update; the new

@@ -53,11 +53,14 @@ func cloneComp(c *ical.Component) *ical.Component {
 	return out
 }
 
-// schedulable returns the non-timezone components of cal.
+// schedulable returns the schedulable components of cal: iTIP methods apply
+// to VEVENT and VTODO, plus VFREEBUSY for free-busy (RFC 5546 3.2, RFC 6638
+// 3.2); anything else (e.g. VJOURNAL) is not a scheduling object.
 func schedulable(cal *ical.Calendar) []*ical.Component {
 	var out []*ical.Component
 	for _, c := range cal.Children {
-		if c.Name != ical.CompTimezone {
+		switch c.Name {
+		case ical.CompEvent, ical.CompToDo, ical.CompFreeBusy:
 			out = append(out, c)
 		}
 	}
