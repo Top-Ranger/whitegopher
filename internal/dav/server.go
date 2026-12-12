@@ -102,10 +102,52 @@ func (s *Server) Handler() http.Handler {
 				authed.ServeHTTP(w, r)
 				return
 			}
+			// RFC 9110 15.5.2/15.5.6: an unrecognized method token gets 405
+			// with an Allow header here (501 would also be defensible, but
+			// some clients mishandle 5xx); recognized methods this root
+			// does not serve stay 404 (documented).
+			if !knownMethod(r.Method) {
+				w.Header().Set("Allow", "OPTIONS, PROPFIND")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
 			http.NotFound(w, r)
 		})
 	}
-	return mux
+	// RFC 9110 9.3.7: OPTIONS with the asterisk-form targets the server as a
+	// whole and is answered like OPTIONS on the root, with 200 (OK).
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions && (r.RequestURI == "*" || r.URL.Path == "*" || r.URL.Opaque == "*") {
+			w.Header().Set("DAV", davHeader)
+			w.Header().Set("Allow", "OPTIONS, PROPFIND")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// OptionsStar answers an "OPTIONS *" request (RFC 9110 9.3.7): 200 (OK) with
+// the server's DAV compliance classes and Allow header, mirroring OPTIONS /.
+func OptionsStar(w http.ResponseWriter) {
+	w.Header().Set("DAV", davHeader)
+	w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
+	w.WriteHeader(http.StatusOK)
+}
+
+// knownMethod reports whether m is a standardized HTTP method token
+// (RFC 9110 9): unknown tokens get 501, known-but-disallowed get 405.
+func knownMethod(m string) bool {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions,
+		http.MethodTrace, "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE",
+		"LOCK", "UNLOCK", "REPORT", "MKCALENDAR", "ORDERPATCH", "ACL", "PATCH",
+		"SEARCH", "VERSION-CONTROL", "CHECKIN", "CHECKOUT", "UNCHECKOUT",
+		"MKWORKSPACE", "UPDATE", "LABEL", "MERGE", "BASELINE-CONTROL", "MKACTIVITY":
+		return true
+	}
+	return false
 }
 
 // serveSiteRoot answers PROPFIND and OPTIONS on "/" so that clients which
@@ -262,7 +304,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if r.Method == http.MethodOptions {
 		w.Header().Set("DAV", davHeader)
-		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, GET, HEAD, PUT, DELETE")
+		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -291,7 +333,12 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		s.put(w, r, u, t)
 	case http.MethodDelete:
 		s.delete(w, r, u, t)
+	case "COPY", "MOVE":
+		s.copyMove(w, r, u, t)
 	default:
+		// RFC 9110 15.5.6: 405 with an Allow header (also for unknown
+		// method tokens; some clients mishandle 501).
+		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }

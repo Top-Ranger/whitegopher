@@ -91,9 +91,21 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 	if cfg.Log.Access {
 		accessLog = slog.Default()
 	}
+	// net/http's mux does not forward asterisk-form requests to handlers, so
+	// answer "OPTIONS *" here (RFC 9110 9.3.7).
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions && (r.RequestURI == "*" || r.URL.Path == "*" || r.URL.Opaque == "*") {
+			dav.OptionsStar(w)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	hs := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           obs.Middleware(metrics, accessLog, netx.Proxies(proxies).ClientIP, mux),
+		Handler:           obs.Middleware(metrics, accessLog, netx.Proxies(proxies).ClientIP, handler),
+		// Let the handler answer "OPTIONS *" itself (RFC 9110 9.3.7) instead of
+		// the bare 200 the server sends by default.
+		DisableGeneralOptionsHandler: true,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Whole-request bounds, so slow clients cannot hold connections
 		// forever; generous enough for a max-size upload on a slow link.

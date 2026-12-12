@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -82,6 +83,38 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 			return p, "<C:valid-calendar-object-resource/>"
 		}
 	}
+	// RFC 5545 3.1: every content line's name must be an iana-token/x-name
+	// and parameters must be well-formed; 3.3: values must match their
+	// value-type grammar (an unparseable DTSTART/DTEND/DUE/DTSTAMP/DURATION
+	// makes the object invalid data).
+	if !checkLines(data) {
+		return p, "<C:valid-calendar-data/>"
+	}
+	for _, c := range main {
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDue, ical.PropDateTimeStamp, ical.PropRecurrenceID} {
+			if pr := c.Props.Get(name); pr != nil && !validDateTime(*pr) {
+				return p, "<C:valid-calendar-data/>"
+			}
+		}
+		if pr := c.Props.Get(ical.PropDuration); pr != nil {
+			if _, err := pr.Duration(); err != nil {
+				return p, "<C:valid-calendar-data/>"
+			}
+		}
+	}
+	// RFC 5545 3.8.4.4: a component with RECURRENCE-ID is an override of a
+	// recurrence instance of a master; an orphan override is invalid.
+	hasMaster := false
+	for _, c := range main {
+		if c.Props.Get(ical.PropRecurrenceID) == nil {
+			hasMaster = true
+		}
+	}
+	for _, c := range main {
+		if c.Props.Get(ical.PropRecurrenceID) != nil && !hasMaster {
+			return p, "<C:valid-calendar-object-resource/>"
+		}
+	}
 	ok := false
 	for _, a := range allowed {
 		ok = ok || a == p.Component
@@ -91,6 +124,88 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	}
 	p.First, p.Last = occurrenceBounds(main)
 	return p, ""
+}
+
+// dateTimeRE matches the RFC 5545 3.3.5 DATE / DATE-TIME value grammar.
+var dateTimeRE = regexp.MustCompile(`^\d{8}(T\d{6}(Z)?)?$`)
+
+// validDateTime checks a DATE-TIME property value: with a TZID parameter the
+// zone cannot be resolved here, so the value grammar is checked; otherwise the
+// value must parse as a date-time.
+func validDateTime(pr ical.Prop) bool {
+	if pr.Params.Get("TZID") != "" {
+		return dateTimeRE.MatchString(pr.Value)
+	}
+	_, err := pr.DateTime(time.UTC)
+	return err == nil
+}
+
+// checkLines validates the content-line grammar of RFC 5545 3.1 (shared with
+// RFC 6350 3.3): each unfolded line is name *(";" param) ":" value, where
+// name and parameter names are 1*(ALPHA / DIGIT / "-") and a parameter value
+// is paramtext (no DQUOTE, ";" or ":") or a properly closed quoted-string.
+func checkLines(data []byte) bool {
+	lines := bytes.Split(bytes.ReplaceAll(bytes.TrimPrefix(data, utf8BOM), []byte("\r\n"), []byte("\n")), []byte("\n"))
+	var logical []byte
+	check := func(line []byte) bool {
+		if len(line) == 0 {
+			return false
+		}
+		i := 0
+		for i < len(line) && (line[i] == '-' || line[i] >= '0' && line[i] <= '9' || line[i] >= 'A' && line[i] <= 'Z' || line[i] >= 'a' && line[i] <= 'z') {
+			i++
+		}
+		if i == 0 || i >= len(line) || (line[i] != ':' && line[i] != ';') {
+			return false
+		}
+		if line[i] == ':' {
+			return true
+		}
+		// parameter section: scan to the ':' that ends it, tracking quotes
+		j := i
+		for j < len(line) {
+			switch line[j] {
+			case '"':
+				j++
+				closed := false
+				for j < len(line) {
+					if line[j] == '"' {
+						closed = true
+						j++
+						break
+					}
+					j++
+				}
+				if !closed {
+					return false
+				}
+			case ';':
+				j++
+			case ':':
+				return true
+			default:
+				j++
+			}
+		}
+		return false
+	}
+	for _, ln := range lines {
+		if len(ln) == 0 {
+			continue
+		}
+		if ln[0] == ' ' || ln[0] == '\t' {
+			logical = append(logical, ln[1:]...) // folded continuation
+			continue
+		}
+		if logical != nil && !check(logical) {
+			return false
+		}
+		logical = append([]byte(nil), ln...)
+	}
+	if logical != nil && !check(logical) {
+		return false
+	}
+	return true
 }
 
 // occurrenceBounds computes unix-second bounds over all components of one
@@ -187,6 +302,11 @@ func Span(c *ical.Component) (start, end time.Time, ok bool) {
 func Card(data []byte) (p Parsed, errInner string) {
 	if !utf8.Valid(data) {
 		return p, "<A:valid-address-data/>" // RFC 6350 3.2: content is UTF-8
+	}
+	// RFC 6350 3.3/5: content-line and parameter grammar (go-vcard is lenient,
+	// so the raw lines are checked here).
+	if !checkLines(data) {
+		return p, "<A:valid-address-data/>"
 	}
 	dec := vcard.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM)))
 	card, err := dec.Decode()

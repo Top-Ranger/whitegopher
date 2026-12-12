@@ -90,6 +90,13 @@ Tests are part of the change, not a follow-up: a bug fix must include a
 regression test that would have caught the bug, and a new feature must include
 tests covering its behavior.
 
+CI additionally runs the black-box conformance suite
+[caldavtest](https://github.com/Top-Ranger/caldavtest) against a live server
+built from the change (see the `caldavtest` job in `.github/workflows/ci.yml`).
+The build fails on any recorded `FAIL`; `SKIP`s are expected and fine — they
+cover optional features (locking, ACL, DeltaV, DASL, ...) that whitegopher
+does not advertise in its `DAV` header.
+
 The server stores everything in MySQL/MariaDB. MySQL 8 is tested — the suite
 runs green on MySQL 8.0 — but MariaDB is the database we develop against and
 support to the fullest.
