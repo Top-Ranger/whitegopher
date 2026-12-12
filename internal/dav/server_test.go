@@ -136,7 +136,17 @@ func TestSiteRoot(t *testing.T) {
 }
 
 func TestOptionsStar(t *testing.T) {
-	ts := newServer(t)
+	st := storetest.New(t)
+	if _, err := st.CreateUser(store.User{Username: "alice", DigestHA1: auth.HA1("alice", "R", "secret")}); err != nil {
+		t.Fatal(err)
+	}
+	s := &dav.Server{Store: st, Auth: &auth.Authenticator{Store: st, Realm: "R"}, BasePath: "/dav"}
+	// DisableGeneralOptionsHandler is required so the handler (not the
+	// bare 200 from net/http) answers OPTIONS * — as in production.
+	ts := httptest.NewUnstartedServer(s.Handler())
+	ts.Config.DisableGeneralOptionsHandler = true
+	ts.Start()
+	t.Cleanup(ts.Close)
 	// RFC 9110 9.3.7: OPTIONS * answers 200 with DAV and Allow headers.
 	// Go's http.Client cannot send an asterisk-form request-target, so use
 	// a raw TCP connection.
