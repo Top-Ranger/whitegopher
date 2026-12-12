@@ -130,3 +130,71 @@ func TestSiteRoot(t *testing.T) {
 		t.Fatalf("GET /: %d", resp.StatusCode)
 	}
 }
+
+func TestOptionsStar(t *testing.T) {
+	ts := newServer(t)
+	// RFC 9110 9.3.7: OPTIONS * answers 200 with DAV and Allow headers.
+	req, _ := http.NewRequest("OPTIONS", ts.URL+"/", nil)
+	req.RequestURI = "*"
+	req.URL.Path = "*"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("OPTIONS *: status %d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("DAV"), "calendar-access") {
+		t.Fatalf("OPTIONS *: DAV header %q", resp.Header.Get("DAV"))
+	}
+	if resp.Header.Get("Allow") == "" {
+		t.Fatal("OPTIONS *: no Allow header")
+	}
+}
+
+func TestUnknownMethod405(t *testing.T) {
+	ts := newServer(t)
+	// RFC 9110 15.5.6: an unrecognized method token gets 405 + Allow.
+	for _, path := range []string{"/", "/dav/"} {
+		req, _ := http.NewRequest("FROBNICATE", ts.URL+path, nil)
+		req.SetBasicAuth("alice", "secret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 405 {
+			t.Errorf("FROBNICATE %s: status %d, want 405", path, resp.StatusCode)
+		}
+		if resp.Header.Get("Allow") == "" {
+			t.Errorf("FROBNICATE %s: no Allow header", path)
+		}
+	}
+	// A known WebDAV method that is not served on a collection also gets 405.
+	resp, _ := do(t, "LOCK", ts.URL+"/dav/", "alice", "secret", "", nil)
+	if resp.StatusCode != 405 || resp.Header.Get("Allow") == "" {
+		t.Fatalf("LOCK /dav/: %d Allow=%q", resp.StatusCode, resp.Header.Get("Allow"))
+	}
+}
+
+func TestMkCalendarResourcetype(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	// RFC 4791 5.3.1: MKCALENDAR with a body resourcetype lacking
+	// CALDAV:calendar is rejected with 403 valid-resourcetype.
+	st, b, _ := c.req("MKCALENDAR", "/dav/calendars/alice/bad/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop>
+		<d:resourcetype><d:collection/></d:resourcetype></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 403, b)
+	has(t, b, "valid-resourcetype")
+	// The collection must not have been created.
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/bad/", "", "Depth", "0")
+	expect(t, st, 404, b)
+	// MKCALENDAR with a proper resourcetype including calendar succeeds.
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/good/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop>
+		<d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 201, b)
+	// MKCALENDAR with a body that has no resourcetype at all defaults to calendar.
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/nodefault/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop>
+		<d:displayname>NoRT</d:displayname></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 201, b)
+}

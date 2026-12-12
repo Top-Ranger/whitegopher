@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/emersion/go-ical"
+
+	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
 func mkProp(name, value string) *ical.Prop {
@@ -267,5 +269,80 @@ func TestCarryOver(t *testing.T) {
 	}
 	if !hasAlarm {
 		t.Fatal("alarm not carried over")
+	}
+}
+
+func TestSchedulableComponentFilter(t *testing.T) {
+	cal := newCalendar("REQUEST")
+	ev := ical.NewComponent(ical.CompEvent)
+	ev.Props.SetText(ical.PropUID, "u1")
+	todo := ical.NewComponent(ical.CompToDo)
+	todo.Props.SetText(ical.PropUID, "u2")
+	fb := ical.NewComponent(ical.CompFreeBusy)
+	fb.Props.SetText(ical.PropUID, "u3")
+	journal := ical.NewComponent(ical.CompJournal)
+	journal.Props.SetText(ical.PropUID, "u4")
+	tz := ical.NewComponent(ical.CompTimezone)
+	cal.Children = []*ical.Component{ev, todo, fb, journal, tz}
+	got := schedulable(cal)
+	if len(got) != 3 {
+		t.Fatalf("schedulable returned %d components, want 3", len(got))
+	}
+	for _, c := range got {
+		if c.Name == ical.CompJournal || c.Name == ical.CompTimezone {
+			t.Errorf("schedulable included %s", c.Name)
+		}
+	}
+}
+
+func TestHandleOutboxMissingUID(t *testing.T) {
+	svc := &Service{}
+	body := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T100000Z\r\nDTEND:20260310T110000Z\r\n" +
+		"ORGANIZER:mailto:alice@example.com\r\nATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	_, err := svc.HandleOutbox(store.User{Username: "alice"}, body, nil)
+	if err != ErrInvalidMessage {
+		t.Fatalf("missing UID: got %v, want ErrInvalidMessage", err)
+	}
+}
+
+func TestHandleOutboxDtendPlusDuration(t *testing.T) {
+	svc := &Service{}
+	base := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T100000Z\r\nDTEND:20260310T110000Z\r\nDURATION:PT1H\r\n" +
+		"ORGANIZER:mailto:alice@example.com\r\nATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	_, err := svc.HandleOutbox(store.User{Username: "alice"}, []byte(base), nil)
+	if err != ErrInvalidMessage {
+		t.Fatalf("DTEND+DURATION VEVENT: got %v, want ErrInvalidMessage", err)
+	}
+	// VTODO with DUE+DURATION.
+	todo := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VTODO\r\nUID:t\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T100000Z\r\nDUE:20260310T110000Z\r\nDURATION:PT1H\r\n" +
+		"ORGANIZER:mailto:alice@example.com\r\nATTENDEE:mailto:bob@example.com\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+	_, err = svc.HandleOutbox(store.User{Username: "alice"}, []byte(todo), nil)
+	if err != ErrInvalidMessage {
+		t.Fatalf("DUE+DURATION VTODO: got %v, want ErrInvalidMessage", err)
+	}
+}
+
+func TestHandleOutboxFreeBusyReplyMethod(t *testing.T) {
+	svc := &Service{}
+	// VFREEBUSY with REPLY method passes the early gates (RFC 5546 3.2.3);
+	// with a nil store it fails later at the organizer lookup, not with
+	// ErrInvalidMessage, proving REPLY is accepted for VFREEBUSY.
+	reply := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\nUID:fb1\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T000000Z\r\nDTEND:20260311T000000Z\r\n" +
+		"ATTENDEE:mailto:alice@example.com\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n")
+	_, err := svc.HandleOutbox(store.User{Username: "alice"}, reply, nil)
+	if err == ErrInvalidMessage {
+		t.Fatal("VFREEBUSY REPLY rejected as invalid message; REPLY should be accepted (RFC 5546 3.2.3)")
+	}
+	// A VEVENT with REPLY also passes the early gates the same way.
+	veventReply := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:e1\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T000000Z\r\nDTEND:20260310T110000Z\r\n" +
+		"ATTENDEE:mailto:alice@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	_, err = svc.HandleOutbox(store.User{Username: "alice"}, veventReply, nil)
+	if err == ErrInvalidMessage {
+		t.Fatal("VEVENT REPLY rejected as invalid message")
 	}
 }
