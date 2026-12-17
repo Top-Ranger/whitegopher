@@ -14,8 +14,8 @@ whitegopher [-config FILE] <command>
 | `imip-receive [-no-auth-check] [FILE]` | process one iMIP email (replies and invitations) from FILE or stdin |
 | `version` (or `-version`) | print the version and exit; needs no config or database |
 | `useradd [-admin] [-email ADDRESS] NAME` | create a user; prompts for the password (hidden, twice), or reads one line from stdin when piped; at least 8 characters |
-| `import [-dry-run] DIR` | import a tree in the [data format](data-format.md) |
-| `export USER [-o FILE]` | export the user's data as a ZIP (`<user>-export.zip` by default, `-o -` for stdout) in the [data format](data-format.md) |
+| `import [-dry-run] DIR|FILE.zip` | import a tree or ZIP archive in the [data format](data-format.md) |
+| `export [-o FILE] [-with-secrets] USER [USER...]` | export one or more users' data as a ZIP (`<user>-export.zip` for one user, `whitegopher-export.zip` for several, `-o -` for stdout) in the [data format](data-format.md); `-with-secrets` is CLI-only, for server-to-server transfers |
 | `list-users` | list all users (username, email, admin, two-factor) |
 | `set-password USER` | set a user's password (emergency recovery); prompts (hidden, twice), or reads one line from stdin when piped; ends all the user's sessions |
 | `set-admin [-off] USER` | grant (`-off` to remove) administrator rights; the last administrator cannot be demoted |
@@ -136,6 +136,7 @@ smtp:                    # optional iMIP email for attendees without an account
 |---|---|
 | `WHITEGOPHER_DB_DSN` | overrides `db.dsn` (keeps the password out of the config file) |
 | `WHITEGOPHER_SMTP_PASSWORD` | overrides `smtp.password` |
+| `WHITEGOPHER_SETUP_TOKEN` | overrides `admin.setup_token` |
 
 Variables used only by the test suite are described in the README
 (`WHITEGOPHER_TEST_MYSQL_DSN`, `WHITEGOPHER_TEST_SKIP_DB`).
@@ -150,4 +151,4 @@ Variables used only by the test suite are described in the README
 | `/public/<token>.ics`, `.vcf` | read-only public link of a collection (no login) |
 | `/healthz` | `200 ok` when the database answers, else `503`; unauthenticated |
 | `/metrics` | on the separate `metrics.listen` address only |
-| `/` | redirects to `/admin/` |
+| `/` | redirects to `/admin/` (when the admin UI is enabled; otherwise only `PROPFIND`/`OPTIONS` are answered) |
