@@ -104,17 +104,38 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t 
 	}
 }
 
+// rootElement returns the root element of body, but only after checking the
+// whole body is well-formed XML: a syntactically malformed request must be
+// a 400, not fall through to 403 supported-report (RFC 4918 9.1).
 func rootElement(body []byte) (xml.Name, error) {
 	dec := xml.NewDecoder(bytes.NewReader(body))
+	var root xml.Name
+	depth := 0
 	for {
 		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
 		if err != nil {
 			return xml.Name{}, err
 		}
-		if se, ok := tok.(xml.StartElement); ok {
-			return se.Name, nil
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				if root.Local != "" {
+					return xml.Name{}, errors.New("multiple root elements")
+				}
+				root = t.Name
+			}
+			depth++
+		case xml.EndElement:
+			depth--
 		}
 	}
+	if root.Local == "" {
+		return xml.Name{}, errors.New("no root element")
+	}
+	return root, nil
 }
 
 func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {

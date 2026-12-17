@@ -196,6 +196,9 @@ func TestReportStrictness(t *testing.T) {
 	// RFC 6578 3.6: sync-collection is only defined for Depth 0.
 	st, b, _ := c.req("REPORT", "/dav/calendars/alice/w/", `<d:sync-collection xmlns:d="DAV:"><d:sync-token></d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`, "Depth", "1")
 	expect(t, st, 400, b)
+	// Syntactically malformed XML is a 400, not 403 supported-report.
+	st, b, _ = c.req("REPORT", "/dav/calendars/alice/w/", `<d:sync-collection xmlns:d="DAV:"><unclosed`, "Depth", "0")
+	expect(t, st, 400, b)
 	// RFC 6352 8.6: addressbook-query must carry a Depth header.
 	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></a:addressbook-query>`)
 	expect(t, st, 400, b)
