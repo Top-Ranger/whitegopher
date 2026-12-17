@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -25,6 +27,34 @@ const forUpdate = " FOR UPDATE"
 func isUnique(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1062
+}
+
+// deadlockRetries bounds how often a transaction is retried after an InnoDB
+// deadlock or lock wait timeout; one that persists beyond this many retries
+// is returned as an error instead of looping forever.
+const deadlockRetries = 5
+
+// isDeadlock reports whether err is an InnoDB deadlock (1213) or lock wait
+// timeout (1205). Both roll the transaction back, so retrying is safe.
+func isDeadlock(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && (me.Number == 1213 || me.Number == 1205)
+}
+
+// retryDeadlock runs fn, retrying with a short jittered backoff while it fails
+// with a deadlock or lock wait timeout, and giving up after deadlockRetries
+// attempts.
+func retryDeadlock(fn func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := fn()
+		if err == nil || !isDeadlock(err) {
+			return err
+		}
+		if attempt >= deadlockRetries {
+			return err
+		}
+		time.Sleep(time.Duration(10*(attempt+1))*time.Millisecond + time.Duration(rand.IntN(10))*time.Millisecond)
+	}
 }
 
 type Store struct {
