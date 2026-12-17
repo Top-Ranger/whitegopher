@@ -33,8 +33,9 @@ as an iCalendar object with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and a
 `MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
 component the server does not honor fails as a whole instead of being
 silently reinterpreted; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
-methods (the `DAV` header therefore advertises only class 1 plus the CalDAV/CardDAV
-tokens, not `3` or `access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
+methods (the `DAV` header therefore advertises class 1 plus the
+CalDAV/CardDAV, sharing, `sync-collection` and `quota` tokens, not `3` or
+`access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
 root; objects are limited by `limits.max_request_mib` (10 MiB by default).
 
 ## Authentication
@@ -95,7 +96,8 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   or inverted `time-range`, and constructs the RFC DTDs rule out (a CardDAV
   `prop-filter` without any child, a `param-filter` with neither or both of
   `is-not-defined`/`text-match`, `is-not-defined` combined with anything
-  else) — get `400` rather than being silently reinterpreted; an unsupported
+  else) — get `400` rather than being silently reinterpreted, and so does a
+  REPORT body that is not well-formed XML; an unsupported
   collation gets `403 supported-collation` (RFC 4791 7.5, RFC 6352 8.3).
   `i;ascii-casemap` folds US-ASCII letters only, `i;unicode-casemap` and the
   default fold by Unicode case (RFC 4790/5051). Collections advertise the supported collations
@@ -235,8 +237,11 @@ towards the sharee's availability.
   removes declined and expired shares after a while, and
   `sharing.notification_retention_days` (90) deletes old sharing notifications
   but never an open invitation.
-- `current-user-privilege-set` reflects the access level. Deleting a mounted
-  collection leaves the share; the owner deleting it removes it for everyone.
+- `current-user-privilege-set` reflects the access level. A sharee's view of a
+  mounted collection carries the `shared` resourcetype marker and
+  `DAV:share-resource-uri` pointing at the owner's collection. Deleting a
+  mounted collection leaves the share; the owner deleting it removes it for
+  everyone.
 - Managed in the admin UI, or by clients through the CalendarServer sharing
   protocol: `CS:share` POST, the `CS:invite` and `CS:allowed-sharing-modes`
   properties, a **notification collection** per user
@@ -267,14 +272,18 @@ towards the sharee's availability.
 Limits: the sharing protocols follow the CalendarServer and WebDAV-sharing
 documents but are **untested with real clients**; no per-object permissions, public links are
 all-or-nothing (no "busy only" view),
-no `DAV:sharees` / `DAV:invite` properties, no administrator access level.
+no `DAV:sharees` / `DAV:invite` properties (a sharee's mount exposes
+`DAV:share-resource-uri` instead, see above), no administrator access level.
 
 ## Admin web UI (`/admin/`)
 
 - First-run setup page, login with server-side sessions (24 h).
 - Users manage their calendars, address books, shares, default calendar for
-  invitations and their password; administrators also create, edit, reset and
+  invitations and their password, and download their own data export
+  (*Account → Data export*, GDPR); administrators also create, edit, reset and
   delete users (the last administrator is protected).
+- Optional footer links to a legal notice and a privacy policy page
+  (`admin.legal_notice`, `admin.privacy_policy`).
 - Password reset by email ("Forgot your password?" on the sign-in page) when
   `smtp` and `admin.base_url` are set: a one-hour, single-use link; the same
   answer whether or not the account exists; at most 10 requests per client
