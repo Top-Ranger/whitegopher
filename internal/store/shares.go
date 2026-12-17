@@ -368,6 +368,7 @@ func scanMount(sc interface{ Scan(...any) error }) (Collection, error) {
 	if err != nil {
 		return c, err
 	}
+	c.OwnerSlug = c.Slug
 	c.Slug = shSlug
 	if shName != "" {
 		c.DisplayName = shName
