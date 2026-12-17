@@ -1,5 +1,18 @@
 // Package store is the persistence layer, backed by MySQL/MariaDB (pure Go,
 // no cgo).
+//
+// # Lock ordering (deadlock avoidance)
+//
+// Write transactions that touch objects must take row locks in one global
+// order: collections -> objects -> changes. Concretely: lock the
+// collections row first (SELECT ... FOR UPDATE), then the objects row, and
+// only then write objects/changes. Every INSERT into objects or changes
+// takes the FK shared lock on the collections row, so a transaction that
+// locks an objects row first can deadlock against another that holds the
+// collections row exclusively (error 1213, seen as HTTP 500). Keeping one
+// order removes the cycle; retryDeadlock additionally retries the rare
+// residual deadlock a bounded number of times. When adding a new write path,
+// follow the same order and prefer locking the parent row first.
 package store
 
 import (
@@ -22,6 +35,8 @@ var migrationFS embed.FS
 var ErrNotFound = errors.New("store: not found")
 
 // forUpdate is appended to SELECTs inside write transactions to lock rows.
+// Take locks in the order collections -> objects -> changes (see the package
+// doc); the collections row must be locked first.
 const forUpdate = " FOR UPDATE"
 
 func isUnique(err error) bool {
