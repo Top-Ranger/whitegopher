@@ -57,10 +57,11 @@ jobs:
         run: |
           make build
           cd caldavtest && go build -o caldavtest ./cmd/caldavtest
-      - name: Create database and test user
+      - name: Create database and test users
         run: |
           mysql -h 127.0.0.1 -u root -e "CREATE DATABASE whitegopher CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
           echo 'ci-test-pass-123' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -admin -email ci@example.com alice
+          echo 'ci-test-pass-456' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -email bob@example.com bob
       - name: Start server
         run: |
           WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' nohup ./whitegopher serve > whitegopher.log 2>&1 &
@@ -68,7 +69,7 @@ jobs:
       - name: Run caldavtest
         timeout-minutes: 10
         run: |
-          ./caldavtest/caldavtest -server http://127.0.0.1:8080 -user alice -pass ci-test-pass-123 | tee caldavtest.log
+          ./caldavtest/caldavtest -server http://127.0.0.1:8080 -user alice -pass ci-test-pass-123 -user2 bob -pass2 ci-test-pass-456 | tee caldavtest.log
           tail -1 caldavtest.log
           if grep -q '^FAIL' caldavtest.log; then
             echo '::error::caldavtest recorded failures (see caldavtest.log)'
