@@ -184,7 +184,7 @@ func (s *Server) serveSiteRoot(w http.ResponseWriter, r *http.Request) {
 // davHeader lists only the compliance classes the server actually supports:
 // no class 2/3 (locking) and no access-control, since LOCK/UNLOCK/ACL are not
 // implemented (RFC 4918 10.1).
-const davHeader = "1, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing"
+const davHeader = "1, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing, sync-collection, quota"
 
 // propfindDepth validates the Depth header of a PROPFIND: RFC 4918 9.1 allows
 // only "0", "1" and "infinity". infinity is refused (a documented limit), any

@@ -173,6 +173,29 @@ func TestOptionsStar(t *testing.T) {
 	}
 }
 
+func TestDAVHeader(t *testing.T) {
+	ts := newServer(t)
+	resp, _ := do(t, "OPTIONS", ts.URL+"/dav/", "alice", "secret", "", nil)
+	dav := resp.Header.Get("DAV")
+	classes := map[string]bool{}
+	for _, c := range strings.Split(dav, ",") {
+		classes[strings.TrimSpace(c)] = true
+	}
+	// Every implemented compliance class must be advertised (RFC 4918 10.1).
+	for _, want := range []string{"1", "calendar-access", "calendar-auto-schedule", "addressbook", "extended-mkcol", "calendarserver-sharing", "resource-sharing", "sync-collection", "quota"} {
+		if !classes[want] {
+			t.Errorf("DAV header %q missing %q", dav, want)
+		}
+	}
+	// Locking (class 2/3) and access-control are not implemented and must
+	// stay unadvertised.
+	for _, unwanted := range []string{"2", "3", "access-control"} {
+		if classes[unwanted] {
+			t.Errorf("DAV header %q unexpectedly advertises %q", dav, unwanted)
+		}
+	}
+}
+
 func TestUnknownMethod405(t *testing.T) {
 	ts := newServer(t)
 	// RFC 9110 15.5.6: an unrecognized method token gets 405 + Allow.
