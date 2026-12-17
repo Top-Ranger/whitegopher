@@ -35,6 +35,8 @@ func TestSharedCalendar(t *testing.T) {
 	st, body, _ = b.req("PROPFIND", "/dav/calendars/bob/", home, "Depth", "1")
 	expect(t, st, 207, body)
 	has(t, body, "/dav/calendars/bob/main/", "/dav/calendars/bob/bobcal/", "<S:shared/>")
+	_, body, _ = b.req("PROPFIND", "/dav/calendars/bob/main/", `<propfind xmlns="DAV:"><prop><resourcetype/><share-resource-uri/></prop></propfind>`, "Depth", "0")
+	has(t, body, "<D:share-resource-uri><D:href>/dav/calendars/alice/main/</D:href></D:share-resource-uri>")
 	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev1.ics", "")
 	expect(t, st, 200, body)
 	has(t, body, "Team lunch")

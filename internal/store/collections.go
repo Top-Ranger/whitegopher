@@ -38,6 +38,9 @@ type Collection struct {
 	Access    string // "" for the owner, else AccessRead or AccessReadWrite
 	ShareID   int64
 	OwnerName string // username of the owner
+	// OwnerSlug is the slug of the owner's collection a mount points at;
+	// set only on mount views, alongside OwnerName.
+	OwnerSlug string
 }
 
 const (
