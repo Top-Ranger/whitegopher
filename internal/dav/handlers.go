@@ -619,7 +619,7 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 // Collection COPY/MOVE is a documented limit and gets 405.
 func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, t target) {
 	if t.n != 4 {
-		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
+		setDAVAllow(w, acceptPostFor(r.URL.Path))
 		http.Error(w, "COPY/MOVE is only implemented for objects", http.StatusMethodNotAllowed)
 		return
 	}

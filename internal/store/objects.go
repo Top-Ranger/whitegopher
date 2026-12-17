@@ -51,8 +51,18 @@ type PutCond struct {
 }
 
 // PutObject creates or replaces o and logs a change. created reports
-// whether the object is new.
+// whether the object is new. Deadlocks and lock wait timeouts are retried a
+// bounded number of times (see retryDeadlock).
 func (s *Store) PutObject(o Object, cond PutCond) (created bool, err error) {
+	err = retryDeadlock(func() error {
+		var e error
+		created, e = s.putObject(o, cond)
+		return e
+	})
+	return created, err
+}
+
+func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return false, err
@@ -150,13 +160,32 @@ func (s *Store) ListObjects(collectionID int64) ([]Object, error) {
 }
 
 // DeleteObject removes an object and logs the deletion. ifMatch, when
-// non-nil, must accept the current ETag.
+// non-nil, must accept the current ETag. Deadlocks and lock wait timeouts
+// are retried a bounded number of times (see retryDeadlock).
 func (s *Store) DeleteObject(collectionID int64, uri string, ifMatch func(etag string) bool) error {
+	return retryDeadlock(func() error {
+		return s.deleteObject(collectionID, uri, ifMatch)
+	})
+}
+
+func (s *Store) deleteObject(collectionID int64, uri string, ifMatch func(etag string) bool) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// Lock the collection row first, in the same order as putObject, so that
+	// every object writer takes locks as collections -> objects -> changes.
+	// Without this, the INSERT into changes below takes the FK shared lock on
+	// the collections row while a concurrent putObject holds it exclusively,
+	// which is a classic deadlock cycle.
+	var id int64
+	if err := tx.QueryRow(`SELECT id FROM collections WHERE id = ?`+forUpdate, collectionID).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	var etag string
 	err = tx.QueryRow(`SELECT etag FROM objects WHERE collection_id = ? AND uri = ?`+forUpdate, collectionID, uri).Scan(&etag)
 	if errors.Is(err, sql.ErrNoRows) {

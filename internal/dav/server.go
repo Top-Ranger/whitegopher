@@ -131,7 +131,7 @@ func (s *Server) Handler() http.Handler {
 // the server's DAV compliance classes and Allow header, mirroring OPTIONS /.
 func OptionsStar(w http.ResponseWriter) {
 	w.Header().Set("DAV", davHeader)
-	w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
+	setDAVAllow(w, acceptPostXML)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -185,6 +185,33 @@ func (s *Server) serveSiteRoot(w http.ResponseWriter, r *http.Request) {
 // no class 2/3 (locking) and no access-control, since LOCK/UNLOCK/ACL are not
 // implemented (RFC 4918 10.1).
 const davHeader = "1, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing, sync-collection, quota"
+
+// allowDAV is the Allow header of DAV resources. POST is among the allowed
+// methods, so responses carrying this header must also send Accept-Post.
+const allowDAV = "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE"
+
+// Media types a POST body may have on a DAV resource: XML for the sharing
+// protocols, text/calendar (iTIP) on the scheduling outbox.
+const (
+	acceptPostXML    = "application/xml, text/xml"
+	acceptPostOutbox = "text/calendar"
+)
+
+// setDAVAllow sets the Allow header of a DAV resource; because POST is
+// allowed, it also sends Accept-Post with the media types POST accepts.
+func setDAVAllow(w http.ResponseWriter, acceptPost string) {
+	w.Header().Set("Allow", allowDAV)
+	w.Header().Set("Accept-Post", acceptPost)
+}
+
+// acceptPostFor picks the Accept-Post value for a path: the scheduling outbox
+// takes iTIP messages, everything else the XML sharing protocols.
+func acceptPostFor(path string) string {
+	if strings.HasSuffix(strings.TrimRight(path, "/"), "/outbox") {
+		return acceptPostOutbox
+	}
+	return acceptPostXML
+}
 
 // propfindDepth validates the Depth header of a PROPFIND: RFC 4918 9.1 allows
 // only "0", "1" and "infinity". infinity is refused (a documented limit), any
@@ -304,7 +331,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if r.Method == http.MethodOptions {
 		w.Header().Set("DAV", davHeader)
-		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
+		setDAVAllow(w, acceptPostFor(r.URL.Path))
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -338,7 +365,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	default:
 		// RFC 9110 15.5.6: 405 with an Allow header (also for unknown
 		// method tokens; some clients mishandle 501).
-		w.Header().Set("Allow", "OPTIONS, PROPFIND, PROPPATCH, REPORT, POST, MKCALENDAR, MKCOL, COPY, MOVE, GET, HEAD, PUT, DELETE")
+		setDAVAllow(w, acceptPostFor(r.URL.Path))
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }

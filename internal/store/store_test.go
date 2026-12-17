@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -419,5 +420,46 @@ func TestEmailUniqueUpgrade(t *testing.T) {
 	f.Email = "dup@example.com"
 	if err := st.UpdateUser(f); !errors.Is(err, store.ErrExists) {
 		t.Fatalf("update to duplicate after upgrade: %v", err)
+	}
+}
+
+// TestConcurrentPutDelete hammers one collection with concurrent PUTs and
+// DELETEs of the same URIs. Before the deadlock fix, the DELETE's FK shared
+// lock on the collections row could deadlock against a PUT's exclusive lock
+// on it, surfacing as a raw 1213 error (HTTP 500). Now the lock order is
+// consistent and any residual deadlock is retried, so no error may escape.
+func TestConcurrentPutDelete(t *testing.T) {
+	st := storetest.New(t)
+	c := newCollection(t, st, "alice")
+	const n = 8
+	for i := 0; i < n; i++ {
+		uri := string(rune('a'+i)) + ".ics"
+		o := store.Object{CollectionID: c.ID, URI: uri, UID: "u-" + uri, ETag: "e0", Data: []byte("x"), Component: "VEVENT"}
+		if _, err := st.PutObject(o, store.PutCond{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4*n*5)
+	for i := 0; i < 4*n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			uri := string(rune('a'+i%n)) + ".ics"
+			for j := 0; j < 5; j++ {
+				o := store.Object{CollectionID: c.ID, URI: uri, UID: "u-" + uri, ETag: fmt.Sprintf("e%d", j), Data: []byte("x"), Component: "VEVENT"}
+				if _, err := st.PutObject(o, store.PutCond{}); err != nil {
+					errs <- fmt.Errorf("put %s: %w", uri, err)
+				}
+				if err := st.DeleteObject(c.ID, uri, nil); err != nil && !errors.Is(err, store.ErrNotFound) {
+					errs <- fmt.Errorf("delete %s: %w", uri, err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }
