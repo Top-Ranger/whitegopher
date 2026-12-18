@@ -33,6 +33,8 @@ import (
 const (
 	Format  = "whitegopher-import"
 	Version = 1
+
+	DefaultMaxDecompressedBytes int64 = 1 << 30
 )
 
 // metaFormat and metaVersion identify a user's export.json, which the
@@ -59,7 +61,8 @@ func (r *Result) warnf(format string, a ...any) {
 // Options controls an import.
 type Options struct {
 	// DryRun reads and validates everything but writes nothing.
-	DryRun bool
+	DryRun               bool
+	MaxDecompressedBytes int64
 }
 
 type manifest struct {
@@ -144,7 +147,18 @@ type exportSession struct {
 // collections are reused and objects are overwritten by URI.
 func Import(root string, dst *store.Store, opt Options) (Result, error) {
 	var res Result
-	fsys, closeTree, err := openTree(root)
+	maxDecompressed := opt.MaxDecompressedBytes
+	if maxDecompressed < 0 {
+		return res, fmt.Errorf("import: negative decompressed-size limit %d", maxDecompressed)
+	}
+	var fsys fs.FS
+	var closeTree func()
+	var err error
+	if maxDecompressed == 0 {
+		fsys, closeTree, err = openTree(root)
+	} else {
+		fsys, closeTree, err = openTreeWithLimit(root, maxDecompressed)
+	}
 	if err != nil {
 		return res, err
 	}
@@ -180,6 +194,10 @@ func Import(root string, dst *store.Store, opt Options) (Result, error) {
 // openTree returns the import tree at path as an fs.FS: a directory is read
 // in place, a regular file must be a ZIP archive holding the tree.
 func openTree(root string) (fs.FS, func(), error) {
+	return openTreeWithLimit(root, DefaultMaxDecompressedBytes)
+}
+
+func openTreeWithLimit(root string, maxDecompressed int64) (fs.FS, func(), error) {
 	noClose := func() {}
 	fi, err := os.Stat(root)
 	if err != nil {
@@ -199,6 +217,15 @@ func openTree(root string) (fs.FS, func(), error) {
 			return nil, noClose, fmt.Errorf("%s: not a ZIP archive (pass a directory or a .zip export)", root)
 		}
 		return nil, noClose, err
+	}
+	var total uint64
+	limit := uint64(maxDecompressed)
+	for _, file := range zr.File {
+		if file.UncompressedSize64 > limit-total {
+			f.Close()
+			return nil, noClose, fmt.Errorf("%s: ZIP decompressed size exceeds the %d-byte limit", root, maxDecompressed)
+		}
+		total += file.UncompressedSize64
 	}
 	return zr, func() { f.Close() }, nil
 }

@@ -14,7 +14,7 @@ whitegopher [-config FILE] <command>
 | `imip-receive [-no-auth-check] [FILE]` | process one iMIP email (replies and invitations) from FILE or stdin |
 | `version` (or `-version`) | print the version and exit; needs no config or database |
 | `useradd [-admin] [-email ADDRESS] NAME` | create a user; prompts for the password (hidden, twice), or reads one line from stdin when piped; at least 8 characters |
-| `import [-dry-run] DIR|FILE.zip` | import a tree or ZIP archive in the [data format](data-format.md) |
+| `import [-dry-run] [-max-decompressed-mib N] DIR|FILE.zip` | import a tree or ZIP archive in the [data format](data-format.md); ZIP decompressed data is limited to 1 GiB by default |
 | `export [-o FILE] [-with-secrets] USER [USER...]` | export one or more users' data as a ZIP (`<user>-export.zip` for one user, `whitegopher-export.zip` for several, `-o -` for stdout) in the [data format](data-format.md); `-with-secrets` is CLI-only, for server-to-server transfers |
 | `list-users` | list all users (username, email, admin, two-factor) |
 | `set-password USER` | set a user's password (emergency recovery); prompts (hidden, twice), or reads one line from stdin when piped; ends all the user's sessions |

@@ -179,6 +179,34 @@ func TestImportZip(t *testing.T) {
 	}
 }
 
+func TestImportZipDecompressedLimit(t *testing.T) {
+	dir := fixture(t)
+	zipPath := zipTree(t, dir)
+	var total int64
+	if err := filepath.WalkDir(dir, func(_ string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			total += info.Size()
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := importer.Import(zipPath, nil, importer.Options{DryRun: true, MaxDecompressedBytes: total}); err != nil {
+		t.Fatalf("archive at the exact limit was rejected: %v", err)
+	}
+	if _, err := importer.Import(zipPath, nil, importer.Options{MaxDecompressedBytes: total - 1}); err == nil || !strings.Contains(err.Error(), "decompressed size exceeds") {
+		t.Fatalf("archive over the limit: %v", err)
+	}
+}
+
 func TestImportRejectsNonZipFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "tree.txt")
 	if err := os.WriteFile(p, []byte("not a zip"), 0o644); err != nil {

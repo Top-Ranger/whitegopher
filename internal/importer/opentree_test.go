@@ -79,6 +79,10 @@ func TestOpenTreeZip(t *testing.T) {
 	if err := readJSON(fsys, "users/alice/user.json", &uf); err != nil || uf.DisplayName != "Alice" {
 		t.Fatalf("user.json: %+v %v", uf, err)
 	}
+	if _, closeLimited, err := openTreeWithLimit(zipPath, 1); err == nil {
+		closeLimited()
+		t.Fatal("accepted a ZIP archive over the decompressed-size limit")
+	}
 }
 
 func TestOpenTreeRejectsNonZip(t *testing.T) {

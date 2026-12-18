@@ -34,6 +34,15 @@ func TestImportNonexistentPath(t *testing.T) {
 	}
 }
 
+func TestImportRejectsInvalidDecompressedLimit(t *testing.T) {
+	for _, value := range []string{"0", "-1"} {
+		err := importTree(nil, []string{"-max-decompressed-mib", value, "unused"})
+		if err == nil || !strings.Contains(err.Error(), "invalid decompressed-size limit") {
+			t.Errorf("limit %s: %v", value, err)
+		}
+	}
+}
+
 func TestImportDryRunNonexistent(t *testing.T) {
 	st := storetest.New(t)
 	err := importTree(st, []string{"-dry-run", "/nonexistent/path/xyz"})
