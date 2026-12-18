@@ -116,7 +116,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	// RFC 9110 9.3.7: OPTIONS with the asterisk-form targets the server as a
 	// whole and is answered like OPTIONS on the root, with 200 (OK).
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions && (r.RequestURI == "*" || r.URL.Path == "*" || r.URL.Opaque == "*") {
 			w.Header().Set("DAV", davHeader)
 			w.Header().Set("Allow", "OPTIONS, PROPFIND")
@@ -124,12 +124,27 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
+	}))
+}
+
+func setSecurityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Cache-Control", "no-store")
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSecurityHeaders(w.Header())
+		next.ServeHTTP(w, r)
 	})
 }
 
 // OptionsStar answers an "OPTIONS *" request (RFC 9110 9.3.7): 200 (OK) with
 // the server's DAV compliance classes and Allow header, mirroring OPTIONS /.
 func OptionsStar(w http.ResponseWriter) {
+	setSecurityHeaders(w.Header())
 	w.Header().Set("DAV", davHeader)
 	setDAVAllow(w, acceptPostXML)
 	w.WriteHeader(http.StatusOK)
