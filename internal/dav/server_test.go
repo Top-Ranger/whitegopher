@@ -95,6 +95,44 @@ func TestAuth(t *testing.T) {
 	}
 }
 
+func checkSecurityHeaders(t *testing.T, resp *http.Response) {
+	t.Helper()
+	for key, want := range map[string]string{
+		"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+		"X-Content-Type-Options":  "nosniff",
+		"Referrer-Policy":         "same-origin",
+		"Cache-Control":           "no-store",
+	} {
+		if got := resp.Header.Get(key); got != want {
+			method := ""
+			if resp.Request != nil {
+				method = resp.Request.Method
+			}
+			t.Errorf("%s: %s = %q, want %q", method, key, got, want)
+		}
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	s := &dav.Server{Auth: &auth.Authenticator{}, BasePath: "/dav"}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	for _, tc := range []struct {
+		method, path, user, pass string
+	}{
+		{"PROPFIND", "/dav/", "", ""},
+		{http.MethodGet, "/.well-known/caldav", "", ""},
+		{http.MethodGet, "/public/not-a-token", "", ""},
+	} {
+		resp, _ := do(t, tc.method, ts.URL+tc.path, tc.user, tc.pass, "", nil)
+		checkSecurityHeaders(t, resp)
+	}
+
+	rec := httptest.NewRecorder()
+	dav.OptionsStar(rec)
+	checkSecurityHeaders(t, rec.Result())
+}
+
 func TestDiscovery(t *testing.T) {
 	ts := newServer(t)
 	body := `<propfind xmlns="DAV:"><prop><current-user-principal/></prop></propfind>`
@@ -171,11 +209,13 @@ func TestOptionsStar(t *testing.T) {
 	if resp.Header.Get("Allow") == "" {
 		t.Fatal("OPTIONS *: no Allow header")
 	}
+	checkSecurityHeaders(t, resp)
 }
 
 func TestDAVHeader(t *testing.T) {
 	ts := newServer(t)
 	resp, _ := do(t, "OPTIONS", ts.URL+"/dav/", "alice", "secret", "", nil)
+	checkSecurityHeaders(t, resp)
 	dav := resp.Header.Get("DAV")
 	classes := map[string]bool{}
 	for _, c := range strings.Split(dav, ",") {

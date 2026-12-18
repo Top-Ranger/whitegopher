@@ -43,6 +43,18 @@ func TestPublicLinks(t *testing.T) {
 	if !strings.HasPrefix(h["Content-Type"][0], "text/calendar") {
 		t.Fatal(h["Content-Type"])
 	}
+	if got := strings.Join(h["X-Content-Type-Options"], ","); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options: %q", got)
+	}
+	if got := strings.Join(h["Content-Security-Policy"], ","); got == "" {
+		t.Fatal("missing Content-Security-Policy")
+	}
+	if got := strings.Join(h["Referrer-Policy"], ","); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy: %q", got)
+	}
+	if got := strings.Join(h["Cache-Control"], ","); got != "no-cache" {
+		t.Fatalf("Cache-Control: %q", got)
+	}
 	feed = unfold(feed)
 	has(t, feed, "X-WR-CALNAME:main", "SUMMARY:one", "SUMMARY:two", "TZID=Europe/Berlin:20260310T100000")
 	if strings.Count(feed, "BEGIN:VCALENDAR") != 1 || strings.Count(feed, "BEGIN:VTIMEZONE") != 1 {

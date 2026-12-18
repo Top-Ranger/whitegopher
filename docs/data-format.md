@@ -211,7 +211,9 @@ CSRF and expiry, app-password token hashes, public-link tokens) and
 
 - **Input.** The path is either a directory containing the tree or a ZIP
   archive with the tree inside (as written by `whitegopher export`). A plain
-  file that is not a ZIP archive is rejected.
+  file that is not a ZIP archive is rejected. ZIP archives are limited to
+  1 GiB of total decompressed data by default; use
+  `import -max-decompressed-mib N` to choose a different positive limit.
 - **Idempotent.** Existing users and collections are reused; objects are
   overwritten by URI. Repeat runs are safe.
 - **Not atomic.** An error stops the run; objects imported so far remain.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,6 +32,7 @@ func TestAccountExport(t *testing.T) {
 	resp, b = e.do(c, "POST", "/admin/login", url.Values{"username": {"root"}, "password": {"hunter2hunter2"}})
 	status(t, resp, 303, b)
 
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "unavailable"))
 	resp, b = e.do(c, "GET", "/admin/account/export", nil)
 	status(t, resp, http.StatusOK, b)
 	if ct := resp.Header.Get("Content-Type"); ct != "application/zip" {
