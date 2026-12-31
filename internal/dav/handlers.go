@@ -126,10 +126,19 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 	type unsettableProp struct {
 		name   xml.Name
 		errXML string
+		failed bool
 	}
 	var unsettable []unsettableProp
+	var requested []unsettableProp
 	for _, set := range pu.Set {
 		for _, it := range set.Prop.Items {
+			requested = append(requested, unsettableProp{name: it.XMLName})
+			resultIndex := len(requested) - 1
+			fail := func(up unsettableProp) {
+				up.failed = true
+				requested[resultIndex] = up
+				unsettable = append(unsettable, up)
+			}
 			switch it.XMLName {
 			case dav("resourcetype"):
 				sawResourcetype = true
@@ -139,7 +148,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				}
 			case cal("supported-calendar-component-set"):
 				if kind != store.KindCalendar {
-					unsettable = append(unsettable, unsettableProp{name: it.XMLName})
+					fail(unsettableProp{name: it.XMLName})
 					continue
 				}
 				// Every requested component must be one this server can
@@ -163,7 +172,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 					}
 				}
 				if unknown || len(names) == 0 {
-					unsettable = append(unsettable, unsettableProp{name: it.XMLName})
+					fail(unsettableProp{name: it.XMLName})
 					continue
 				}
 				c.Components = strings.Join(names, ",")
@@ -179,7 +188,10 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 						// value fails the valid-calendar-data precondition.
 						up.errXML = "<C:valid-calendar-data/>"
 					}
-					unsettable = append(unsettable, up)
+					if it.XMLName == dav("getetag") || it.XMLName == dav("sync-token") {
+						up.errXML = "<D:cannot-modify-protected-property/>"
+					}
+					fail(up)
 				}
 			}
 		}
@@ -194,12 +206,46 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		// RFC 4791 1.3. Plain MKCOL keeps DAV:valid-resourcetype.
 		if r.Method == "MKCALENDAR" {
 			writeError(w, http.StatusForbidden, "<C:initialize-calendar-collection/>")
-		} else {
-			writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+			return
 		}
-		return
+		if !sawResourcetype {
+			writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+			return
+		}
+		up := unsettableProp{name: dav("resourcetype"), errXML: "<D:valid-resourcetype/>", failed: true}
+		unsettable = append(unsettable, up)
+		for i := range requested {
+			if requested[i].name == up.name {
+				requested[i] = up
+				break
+			}
+		}
 	}
 	if len(unsettable) > 0 {
+		if r.Method == "MKCOL" {
+			failed := false
+			var b strings.Builder
+			b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n<D:mkcol-response" + nsDecl + ">")
+			for _, up := range requested {
+				status := http.StatusFailedDependency
+				errXML := ""
+				if up.failed && !failed {
+					failed = true
+					status = http.StatusForbidden
+					errXML = up.errXML
+				}
+				b.WriteString("<D:propstat><D:prop><" + qname(up.name) + "/></D:prop><D:status>HTTP/1.1 " + strconv.Itoa(status) + " " + http.StatusText(status) + "</D:status>")
+				if errXML != "" {
+					b.WriteString("<D:error>" + errXML + "</D:error>")
+				}
+				b.WriteString("</D:propstat>")
+			}
+			b.WriteString("</D:mkcol-response>")
+			w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, b.String())
+			return
+		}
 		// RFC 4918 9.3: properties that cannot be set fail with 403 in a 207,
 		// and nothing is created. Properties rejected by a precondition
 		// (RFC 4791 5.3.2.1 valid-calendar-data) carry the precondition
@@ -284,7 +330,11 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 			known, ok := applyProp(&updated, it, remove)
 			errXML := ""
 			st := http.StatusOK
-			if c.Special == "" && c.Kind == store.KindCalendar && it.XMLName == cs("notify-changes") {
+			if it.XMLName == dav("sync-token") {
+				known = false
+				errXML = "<D:cannot-modify-protected-property/>"
+				st = http.StatusForbidden
+			} else if c.Special == "" && c.Kind == store.KindCalendar && it.XMLName == cs("notify-changes") {
 				known, ok = true, true
 				notifyChanged = true
 				notifyEnabled = nil
@@ -953,12 +1003,16 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// copyMove implements COPY and MOVE (RFC 4918 9.8/9.9) for object resources.
-// Collection COPY/MOVE is a documented limit and gets 405.
+// copyMove implements COPY and MOVE (RFC 4918 9.8/9.9) for object resources
+// and ordinary flat collections.
 func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, t target) {
+	if t.n == 3 {
+		s.copyMoveFlatCollection(w, r, u, t)
+		return
+	}
 	if t.n != 4 {
 		setDAVAllow(w, acceptPostFor(r.URL.Path))
-		http.Error(w, "COPY/MOVE is only implemented for objects", http.StatusMethodNotAllowed)
+		http.Error(w, "COPY/MOVE is only implemented for objects and flat collections", http.StatusMethodNotAllowed)
 		return
 	}
 	src, ok := s.lookupCollection(w, r, u, t)
@@ -1323,9 +1377,9 @@ func shareeSettable(it propItem) bool {
 	return false
 }
 
-// postCollection handles POST on a collection or home set: the sharing
-// protocols, by which owners invite users (CS:share, DAV:share-resource) and
-// invitees answer (CS:invite-reply).
+// postCollection handles POST on a collection or home set: CalendarServer
+// sharing, by which owners invite users (CS:share) and invitees answer
+// (CS:invite-reply).
 func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.User, t target) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -1349,7 +1403,7 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 	if !ok {
 		return
 	}
-	if rerr != nil || (root != cs("share") && root != dav("share-resource")) {
+	if rerr != nil || root != cs("share") {
 		http.Error(w, "unsupported POST body", http.StatusForbidden)
 		return
 	}
@@ -1363,67 +1417,37 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 		access string // "" removes
 	}
 	var changes []change
-	if root == cs("share") {
-		var req struct {
-			Set []struct {
-				Hrefs []string  `xml:"DAV: href"`
-				Read  *struct{} `xml:"http://calendarserver.org/ns/ read"`
-				RW    *struct{} `xml:"http://calendarserver.org/ns/ read-write"`
-			} `xml:"http://calendarserver.org/ns/ set"`
-			Remove []struct {
-				Hrefs []string `xml:"DAV: href"`
-			} `xml:"http://calendarserver.org/ns/ remove"`
-		}
-		if err := xml.Unmarshal(body, &req); err != nil {
+	var req struct {
+		Set []struct {
+			Hrefs []string  `xml:"DAV: href"`
+			Read  *struct{} `xml:"http://calendarserver.org/ns/ read"`
+			RW    *struct{} `xml:"http://calendarserver.org/ns/ read-write"`
+		} `xml:"http://calendarserver.org/ns/ set"`
+		Remove []struct {
+			Hrefs []string `xml:"DAV: href"`
+		} `xml:"http://calendarserver.org/ns/ remove"`
+	}
+	if err := xml.Unmarshal(body, &req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	for _, x := range req.Set {
+		if len(x.Hrefs) != 1 || (x.Read == nil) == (x.RW == nil) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		for _, x := range req.Set {
-			if len(x.Hrefs) != 1 || (x.Read == nil) == (x.RW == nil) {
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			access := store.AccessRead
-			if x.RW != nil {
-				access = store.AccessReadWrite
-			}
-			changes = append(changes, change{x.Hrefs[0], access})
+		access := store.AccessRead
+		if x.RW != nil {
+			access = store.AccessReadWrite
 		}
-		for _, x := range req.Remove {
-			if len(x.Hrefs) != 1 {
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			changes = append(changes, change{x.Hrefs[0], ""})
-		}
-	} else {
-		var req struct {
-			Sharees []struct {
-				Href   string `xml:"DAV: href"`
-				Access struct {
-					Read      *struct{} `xml:"DAV: read"`
-					ReadWrite *struct{} `xml:"DAV: read-write"`
-					NoAccess  *struct{} `xml:"DAV: no-access"`
-				} `xml:"DAV: share-access"`
-			} `xml:"DAV: sharee"`
-		}
-		if err := xml.Unmarshal(body, &req); err != nil {
+		changes = append(changes, change{x.Hrefs[0], access})
+	}
+	for _, x := range req.Remove {
+		if len(x.Hrefs) != 1 {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		for _, x := range req.Sharees {
-			switch {
-			case x.Access.ReadWrite != nil:
-				changes = append(changes, change{x.Href, store.AccessReadWrite})
-			case x.Access.Read != nil:
-				changes = append(changes, change{x.Href, store.AccessRead})
-			case x.Access.NoAccess != nil:
-				changes = append(changes, change{x.Href, ""})
-			default:
-				writeError(w, http.StatusForbidden, "<D:invalid-access-level/>")
-				return
-			}
-		}
+		changes = append(changes, change{x.Hrefs[0], ""})
 	}
 
 	// Resolve everything first so a bad entry changes nothing.
@@ -1453,12 +1477,6 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 			s.fail(w, r, err)
 			return
 		}
-	}
-	if root == dav("share-resource") {
-		// draft-pot-webdav-resource-sharing 4.3.1: a successful
-		// share-resource POST responds with 204 No Content.
-		w.WriteHeader(http.StatusNoContent)
-		return
 	}
 	w.WriteHeader(http.StatusOK)
 }

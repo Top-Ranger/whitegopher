@@ -14,7 +14,7 @@ work is in [roadmap.md](roadmap.md); options are in
 
 - WebDAV, CalDAV (RFC 4791) and CardDAV (RFC 6352): `PROPFIND` (Depth 0/1),
   `PROPPATCH`, `REPORT`, `MKCALENDAR`, extended `MKCOL`, `GET`/`HEAD`, `PUT`,
-  `DELETE`, `POST`, `OPTIONS`.
+  `DELETE`, `COPY`/`MOVE`, `POST`, `OPTIONS`.
 - Discovery: `/.well-known/caldav` and `/.well-known/carddav` redirect to
   `/dav/`; `current-user-principal`, `calendar-home-set`,
   `addressbook-home-set`.
@@ -25,18 +25,19 @@ Limits: no `Depth: infinity` (an explicit one gets `403 propfind-finite-depth`; 
 missing `Depth` header is treated as 0, not as RFC 4918's infinity, and any
 other value than 0/1/infinity gets `400`; a `PROPFIND` body that does not
 contain exactly one of `allprop`/`propname`/`prop` gets `400` (RFC 4918 §9.1);
-only the
-properties listed here are stored, so arbitrary dead properties set with
-`PROPPATCH` — or with `MKCOL`/`MKCALENDAR`, which then fail with `403` in a `207`
-and create nothing — are refused; `CALDAV:calendar-timezone` is accepted only
-as an iCalendar object with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
+only the properties listed here are stored. Arbitrary dead-property storage is
+a SHOULD-level limitation (RFC 4918 §9.2), not a MUST: `PROPPATCH` refuses
+unknown properties, and `MKCOL`/`MKCALENDAR` requests containing them fail
+atomically; `CALDAV:calendar-timezone` is accepted only as an iCalendar object
+with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
 `MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
 component the server does not honor fails as a whole instead of being
 silently reinterpreted; collection names may not contain spaces; no WebDAV locking or ACL
-methods and no collection `COPY`/`MOVE` (object `COPY`/`MOVE` is implemented; the `DAV` header therefore advertises class 1 plus the
-CalDAV/CardDAV, sharing, `sync-collection` and `quota` tokens, not `3` or
-`access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
-root; objects are limited by `limits.max_request_mib` (10 MiB by default).
+methods are implemented (the `DAV` header advertises class 1 plus the
+CalDAV/CardDAV, CalendarServer sharing, `sync-collection` and `quota` tokens,
+not `3` or `access-control`); `PROPFIND` on `/` answers only the
+current-user-principal and the DAV root; objects are limited by
+`limits.max_request_mib` (10 MiB by default).
 
 ## Authentication
 
@@ -71,6 +72,13 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   Shared collections count against their owner.
 - Calendars (events, tasks, journals) and address books, with name,
   description, color, order and allowed component types.
+- Ordinary owned flat collections support `COPY`/`MOVE` within the same user
+  home and collection kind. `COPY` with `Depth: 0` copies only collection
+  properties; absent `Depth` or `Depth: infinity` also copies members. `MOVE`
+  accepts only `Depth: infinity` (including the default) and preserves
+  collection identity, members, shares and public links. `COPY` does not clone shares, public links,
+  notification settings or per-user variants. Special collections and shared
+  mounts are refused.
 - Objects: `PUT` requires a `Content-Type` matching the collection kind
   (`text/calendar` for calendars; `text/vcard` — or the legacy alias
   `text/x-vcard` — for address books), since without it the media type cannot be
@@ -155,7 +163,10 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `supported-report-set` (RFC 4791 §2, RFC 6352 §3).
 
 Limits: the `timezone` element of a `calendar-query` is ignored, so floating
-times are matched as UTC; quotas count object data only, are checked just before a write (so
+times are matched as UTC. Floating-time/`VTIMEZONE`-aware filtering is deferred
+rather than adding a timezone-database runtime dependency; the current
+`go-ical` blocker and possible future work are recorded in
+[roadmap.md](roadmap.md); quotas count object data only, are checked just before a write (so
 concurrent uploads can overshoot slightly) and do not stop scheduling from
 delivering invitations into a full mailbox; a time-range query
 matches a moved recurrence instance at its original time too (rare false
@@ -166,11 +177,13 @@ legacy `text/x-vcard` alias, see above); if a series cannot be expanded
 reliably when `expand` is requested (unknown `TZID`, more instances than the
 internal cap), the object is returned unexpanded instead of failing the report
 — a deliberate deviation from the MUST in RFC 4791 9.6.5;
-dead properties are not stored: a `PROPPATCH`, `MKCOL` or `MKCALENDAR` that
-sets a property in an unknown namespace fails that property (with `403` in the
-`207` multistatus, and nothing is created for `MKCOL`/`MKCALENDAR`), where
-RFC 4918 requires servers to record dead properties; the `expand-property`
-REPORT (RFC 3253 3.8, required by RFC 4791 7.1) is not implemented.
+arbitrary dead properties are not stored: a `PROPPATCH`, `MKCOL` or
+`MKCALENDAR` that sets a property in an unknown namespace fails that property
+and creates nothing for `MKCOL`/`MKCALENDAR`. This is a deliberate SHOULD-level
+limitation (RFC 4918 §9.2): generic storage would require another schema and
+namespace-aware XML storage/canonicalization path, increasing complexity and
+security surface for an optional capability; the `expand-property` REPORT
+(RFC 3253 3.8, required by RFC 4791 7.1) is not implemented.
 
 ## Scheduling (RFC 6638 / iTIP)
 
@@ -290,9 +303,8 @@ towards the sharee's availability.
   but never an open invitation.
 - `current-user-privilege-set` reflects the access level. A sharee's view of a
   mounted collection carries the `shared` resourcetype marker and
-  `DAV:share-resource-uri` pointing at the owner's collection. Deleting a
-  mounted collection leaves the share; the owner deleting it removes it for
-  everyone.
+  `CS:shared-url` pointing at the owner's collection. Deleting a mounted
+  collection leaves the share; the owner deleting it removes it for everyone.
 - Managed in the admin UI, or by clients through the CalendarServer sharing
   protocol: `CS:share` POST, the `CS:invite` and `CS:allowed-sharing-modes`
   properties, a **notification collection** per user
@@ -300,10 +312,8 @@ towards the sharee's availability.
   holding `CS:invite-notification` resources for invitees and `CS:invite-reply`
   resources for owners, and `CS:invite-reply` POSTs to the home set to accept or
   decline. Notifications are dismissed with `DELETE` and syncable with
-  `sync-collection`. The standard `DAV:share-resource` POST (read, read-write,
-  no-access) works on the same invitations and answers `204 No Content`
-  (draft-pot-webdav-resource-sharing 4.3.1); `CS:share` keeps its `200`.
-  `DAV` advertises `calendarserver-sharing` and `resource-sharing`.
+  `sync-collection`. The admin UI uses the same sharing service directly.
+  `DAV` advertises `calendarserver-sharing`.
 
 - **Public links**: the owner of a calendar or address book can turn on a
   read-only link (*Collection → Public link*) that works without a login:
@@ -321,11 +331,11 @@ towards the sharee's availability.
   cache is dropped when the link is turned off and is bounded in size with
   least-recently-used eviction.
 
-Limits: the sharing protocols follow the CalendarServer and WebDAV-sharing
-documents but are **untested with real clients**; no per-object permissions, public links are
-all-or-nothing (no "busy only" view),
-no `DAV:sharees` / `DAV:invite` properties (a sharee's mount exposes
-`DAV:share-resource-uri` instead, see above), no administrator access level.
+Limits: the CalendarServer sharing protocol is **untested with real clients**;
+no per-object permissions, public links are all-or-nothing (no "busy only"
+view), no `DAV:sharees` / `DAV:invite` properties (a sharee's mount exposes
+`CS:shared-url` instead, see above), and no administrator access level. The
+incomplete draft `resource-sharing` endpoint is not advertised or implemented.
 
 ## Admin web UI (`/admin/`)
 
@@ -408,14 +418,14 @@ CalConnect caldavtester suite):
   1–7 components (`n-value = 0*4(text-value *("," text-value) ";") text-value`,
   `adr-value = 0*6(text-value ";") text-value`), while a 4.0 card fixes `N` at
   exactly five and `ADR` at exactly seven components (RFC 6350 §6.2.2/§6.3.1);
-  violations get `403 valid-address-data`. Scheduling messages posted to the
-  outbox must likewise carry exactly one `PRODID` and one `VERSION:2.0`
-  (RFC 5545 §3.7.3/§3.7.4). **Known limitation:** value-level syntax beyond
-  that is not validated — date/time formats (`BDAY`, `REV`), token values
-  (`CLASS`, `KIND`, `GENDER`), parameter values (`LANGUAGE`, `TYPE`, `PREF`,
-  `PID`), property cardinality beyond `UID` and escaping rules (an unescaped
-  comma in `ORG` or `FN` is accepted, as real clients send it) — so cards
-  violating those RFC 2426/6350 rules are stored instead of rejected.
+  violations get `403 valid-address-data`. Validation also covers text
+  escaping, `BDAY`/`ANNIVERSARY`/`REV` temporal forms, `CLASS`/`KIND`/`GENDER`
+  tokens, `LANGUAGE`/`TYPE`/`PREF`/`PID` parameters, vCard 4 logical
+  cardinality, `CLIENTPIDMAP` references, and explicit URI/boolean/integer/
+  float values. Unknown extension properties remain supported; this is not a
+  validator for every possible IANA-registered extension. Scheduling messages
+  posted to the outbox must likewise carry exactly one `PRODID` and one
+  `VERSION:2.0` (RFC 5545 §3.7.3/§3.7.4).
 - **`sync-collection` (RFC 6578) works on calendar/address book collections
   with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
   a `sync-level` other than `1` gets `400`, a missing one is treated as `1`

@@ -19,7 +19,7 @@ func TestOptionsAcceptPost(t *testing.T) {
 		path       string
 		acceptPost string
 	}{
-		// XML sharing protocols (CS:share, DAV:share-resource, CS:invite-reply).
+		// XML sharing protocols (CS:share and CS:invite-reply).
 		{"/dav/", "application/xml, text/xml"},
 		{"/dav/calendars/", "application/xml, text/xml"},
 		{"/dav/calendars/alice/", "application/xml, text/xml"},

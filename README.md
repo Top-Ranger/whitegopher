@@ -95,9 +95,11 @@ tests covering its behavior.
 CI additionally runs the black-box conformance suite
 [caldavtest](https://github.com/Top-Ranger/caldavtest) against a live server
 built from the change (see the `caldavtest` job in `.github/workflows/ci.yml`).
-The build fails on any recorded `FAIL`; `SKIP`s are expected and fine — they
-cover optional features (locking, ACL, DeltaV, DASL, ...) that whitegopher
-does not advertise in its `DAV` header. The job creates three throwaway
+The build fails on any recorded `FAIL` outside the two explicitly excluded,
+documented floating-time/`VTIMEZONE` cases; `SKIP`s are expected and fine —
+they cover optional features (locking, ACL, DeltaV, DASL, arbitrary dead
+properties, ...) that whitegopher does not advertise or only implements at a
+SHOULD level. The job creates three throwaway
 users (alice, bob, charlie — the third enables the multi-sharee cases) with
 `useradd -insecure-cheap-argon`, which hashes their passwords with the minimal
 argon2id parameters (m=8, t=1, p=1): every request authenticates, and the

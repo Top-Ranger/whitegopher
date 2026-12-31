@@ -65,3 +65,36 @@ func TestQuotaAndRequestLimit(t *testing.T) {
 	code, b, _ = alice.req("PUT", "/dav/calendars/alice/c/big.ics", small("big")+strings.Repeat("X", 5000))
 	expect(t, code, 413, b)
 }
+
+func TestCollectionCopyMoveQuota(t *testing.T) {
+	small := func(uid string) string { return event(uid, "x", "20260101T100000Z", "20260101T110000Z", "") }
+	st := storetest.New(t)
+	hash, _ := auth.HashPassword("alicepw")
+	aliceID, err := st.CreateUser(store.User{Username: "alice", PasswordHash: hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &dav.Server{Store: st, Auth: &auth.Authenticator{Store: st, Realm: "R"}, BasePath: "/dav", MaxBody: 4096, DefaultQuota: int64(2 * len(small("a")))}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	alice := who{t, ts.URL, "alice", "alicepw"}
+	code, b, _ := alice.req("MKCALENDAR", "/dav/calendars/alice/c/", "")
+	expect(t, code, 201, b)
+	for _, uid := range []string{"a", "b"} {
+		code, b, _ = alice.req("PUT", "/dav/calendars/alice/c/"+uid+".ics", small(uid))
+		expect(t, code, 201, b)
+	}
+	code, b, _ = alice.req("COPY", "/dav/calendars/alice/c/", "", "Destination", ts.URL+"/dav/calendars/alice/copy/")
+	expect(t, code, 507, b)
+	has(t, b, "quota-not-exceeded")
+	code, b, _ = alice.req("PROPFIND", "/dav/calendars/alice/copy/", "", "Depth", "0")
+	expect(t, code, 404, b)
+	code, b, _ = alice.req("MOVE", "/dav/calendars/alice/c/", "", "Destination", ts.URL+"/dav/calendars/alice/moved/")
+	expect(t, code, 201, b)
+	used, err := st.UsageBytes(aliceID)
+	if err != nil || used != int64(2*len(small("a"))) {
+		t.Fatalf("MOVE usage = %d, %v", used, err)
+	}
+	code, b, _ = alice.req("COPY", "/dav/calendars/alice/moved/", "", "Destination", ts.URL+"/dav/calendars/alice/copy/")
+	expect(t, code, 507, b)
+}

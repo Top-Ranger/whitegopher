@@ -16,6 +16,7 @@ var utcDateTimeRE = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
 var durationRE = regexp.MustCompile(`^[+-]?P(?:\d+W|\d+D(?:T(?:\d+H(?:\d+M(?:\d+S)?)?|\d+M(?:\d+S)?|\d+S))?|T(?:\d+H(?:\d+M(?:\d+S)?)?|\d+M(?:\d+S)?|\d+S))$`)
 var positiveDurationRE = regexp.MustCompile(`^\+?P(?:\d+W|\d+D(?:T(?:\d+H(?:\d+M(?:\d+S)?)?|\d+M(?:\d+S)?|\d+S))?|T(?:\d+H(?:\d+M(?:\d+S)?)?|\d+M(?:\d+S)?|\d+S))$`)
 var integerRE = regexp.MustCompile(`^\d+$`)
+var cardTokenRE = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 func validUTCDateTime(pr *ical.Prop) bool {
 	if pr == nil || pr.Params.Get("TZID") != "" || !utcDateTimeRE.MatchString(pr.Value) {
@@ -533,7 +534,117 @@ func validCardText(value []byte, version string, compound bool) bool {
 	return true
 }
 
-func cardParameter(line []byte, wanted string) string {
+func validCardTypeParameter(value string) bool {
+	for _, item := range strings.Split(value, ",") {
+		if !cardTokenRE.MatchString(strings.TrimSpace(item)) {
+			return false
+		}
+	}
+	return true
+}
+
+var grandfatheredLanguageTags = map[string]bool{
+	"en-gb-oed": true, "i-ami": true, "i-bnn": true, "i-default": true, "i-enochian": true,
+	"i-hak": true, "i-klingon": true, "i-lux": true, "i-mingo": true, "i-navajo": true,
+	"i-pwn": true, "i-tao": true, "i-tay": true, "i-tsu": true, "sgn-be-fr": true,
+	"sgn-be-nl": true, "sgn-ch-de": true, "art-lojban": true, "cel-gaulish": true,
+	"no-bok": true, "no-nyn": true, "zh-guoyu": true, "zh-hakka": true, "zh-min": true,
+	"zh-min-nan": true, "zh-xiang": true,
+}
+
+func validLanguageTag(value string) bool {
+	alpha := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, r := range s {
+			if r < 'A' || r > 'Z' && r < 'a' || r > 'z' {
+				return false
+			}
+		}
+		return true
+	}
+	alnum := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, r := range s {
+			if r < '0' || r > '9' && r < 'A' || r > 'Z' && r < 'a' || r > 'z' {
+				return false
+			}
+		}
+		return true
+	}
+	digits := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, r := range s {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	privateUse := func(parts []string) bool {
+		if len(parts) == 0 {
+			return false
+		}
+		for _, part := range parts {
+			if len(part) > 8 || !alnum(part) {
+				return false
+			}
+		}
+		return true
+	}
+	lower := strings.ToLower(value)
+	if grandfatheredLanguageTags[lower] {
+		return true
+	}
+	parts := strings.Split(lower, "-")
+	if parts[0] == "x" {
+		return privateUse(parts[1:])
+	}
+	if len(parts[0]) < 2 || len(parts[0]) > 8 || !alpha(parts[0]) {
+		return false
+	}
+	i := 1
+	if len(parts[0]) <= 3 {
+		for n := 0; n < 3 && i < len(parts) && len(parts[i]) == 3 && alpha(parts[i]); n++ {
+			i++
+		}
+	}
+	if i < len(parts) && len(parts[i]) == 4 && alpha(parts[i]) {
+		i++
+	}
+	if i < len(parts) && (len(parts[i]) == 2 && alpha(parts[i]) || len(parts[i]) == 3 && digits(parts[i])) {
+		i++
+	}
+	for i < len(parts) {
+		part := parts[i]
+		if len(part) >= 5 && len(part) <= 8 && alnum(part) || len(part) == 4 && part[0] >= '0' && part[0] <= '9' && alnum(part) {
+			i++
+			continue
+		}
+		break
+	}
+	for i < len(parts) && len(parts[i]) == 1 && parts[i] != "x" && alnum(parts[i]) {
+		i++
+		start := i
+		for i < len(parts) && len(parts[i]) >= 2 && len(parts[i]) <= 8 && alnum(parts[i]) {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	if i < len(parts) && parts[i] == "x" {
+		return privateUse(parts[i+1:])
+	}
+	return i == len(parts)
+}
+
+func cardParameterValue(line []byte, wanted string) (string, bool) {
 	quoted := false
 	colon := -1
 	for i, b := range line {
@@ -545,15 +656,20 @@ func cardParameter(line []byte, wanted string) string {
 		}
 	}
 	if colon < 0 {
-		return ""
+		return "", false
 	}
 	for _, part := range splitCardEscaped(line[:colon], ';') {
 		key, value, ok := strings.Cut(string(part), "=")
 		if ok && strings.EqualFold(key, wanted) {
-			return strings.Trim(strings.TrimSpace(value), `"`)
+			return strings.Trim(strings.TrimSpace(value), `"`), true
 		}
 	}
-	return ""
+	return "", false
+}
+
+func cardParameter(line []byte, wanted string) string {
+	value, _ := cardParameterValue(line, wanted)
+	return value
 }
 
 func validCardValues(data []byte, version string) bool {
@@ -569,10 +685,26 @@ func validCardValues(data []byte, version string) bool {
 		if !ok {
 			continue
 		}
+		if value, present := cardParameterValue(line, "TYPE"); present && !validCardTypeParameter(value) {
+			return false
+		}
+		if language, present := cardParameterValue(line, "LANGUAGE"); present && !validLanguageTag(language) {
+			return false
+		}
 		switch name {
+		case "LANG":
+			if strings.EqualFold(cardParameter(line, "VALUE"), "language-tag") && !validLanguageTag(string(value)) {
+				return false
+			}
 		case "FN":
 			if !validCardText(value, version, false) {
 				return false
+			}
+		case "ORG":
+			for _, field := range splitCardEscaped(value, ';') {
+				if !validCardText(field, version, true) {
+					return false
+				}
 			}
 		case "N", "ADR":
 			for _, field := range splitCardEscaped(value, ';') {

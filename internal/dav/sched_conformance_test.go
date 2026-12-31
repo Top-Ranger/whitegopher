@@ -330,12 +330,12 @@ func TestObjectFreeBusyQuery(t *testing.T) {
 	lacks(t, b, "FREEBUSY;FBTYPE")
 }
 
-func TestShareResourcePostNoContent(t *testing.T) {
+func TestShareResourcePostRemoved(t *testing.T) {
 	e := newSchedEnv(t, nil)
 	a := e.alice
 	body := `<D:share-resource xmlns:D="DAV:"><D:sharee><D:href>mailto:bob@example.com</D:href><D:share-access><D:read/></D:share-access></D:sharee></D:share-resource>`
 	st, b, _ := a.req("POST", "/dav/calendars/alice/main/", body, "Content-Type", "application/xml")
-	expect(t, st, 204, b)
+	expect(t, st, 403, b)
 	// The CalendarServer variant keeps its 200.
 	cs := `<S:share xmlns:S="http://calendarserver.org/ns/" xmlns:D="DAV:"><S:set><D:href>mailto:bob@example.com</D:href><S:read-write/></S:set></S:share>`
 	st, b, _ = a.req("POST", "/dav/calendars/alice/main/", cs, "Content-Type", "application/xml")

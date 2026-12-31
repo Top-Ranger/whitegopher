@@ -238,7 +238,6 @@ func (s *Server) sharingProps(u store.User, c store.Collection, p map[xml.Name]s
 		ownerHref := s.collHref(areaOf(c.Kind), c.OwnerName, c.OwnerSlug)
 		p[dav("resourcetype")] += "<S:shared/>"
 		p[dav("owner")] = hrefXML(s.principalHref(owner.Username))
-		p[dav("share-resource-uri")] = hrefXML(ownerHref)
 		p[cs("shared-url")] = hrefXML(ownerHref)
 	} else {
 		p[cs("allowed-sharing-modes")] = "<S:can-be-shared/>"

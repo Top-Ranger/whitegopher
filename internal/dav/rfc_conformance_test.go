@@ -44,6 +44,79 @@ func TestSyncTokenCollectionScoped(t *testing.T) {
 	has(t, b, "valid-sync-token")
 }
 
+func TestSyncTokenProtectedProperty(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	st, b, _ := c.req("MKCALENDAR", "/dav/calendars/alice/protected/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Original</d:displayname></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 201, b)
+	before := syncTokenOf(t, c, "/dav/calendars/alice/protected/")
+	for _, operation := range []string{"set", "remove"} {
+		st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/protected/", `<d:propertyupdate xmlns:d="DAV:"><d:`+operation+`><d:prop><d:sync-token>urn:whitegopher:sync:1:1</d:sync-token></d:prop></d:`+operation+`></d:propertyupdate>`)
+		expect(t, st, 207, b)
+		has(t, b, "403 Forbidden", "cannot-modify-protected-property")
+		if after := syncTokenOf(t, c, "/dav/calendars/alice/protected/"); after != before {
+			t.Fatalf("%s sync-token changed token %q -> %q", operation, before, after)
+		}
+	}
+	st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/protected/", `<d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>Changed</d:displayname><d:sync-token>urn:whitegopher:sync:1:1</d:sync-token></d:prop></d:set></d:propertyupdate>`)
+	expect(t, st, 207, b)
+	has(t, b, "403 Forbidden", "424 Failed Dependency", "cannot-modify-protected-property")
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/protected/", `<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:sync-token/></d:prop></d:propfind>`, "Depth", "0")
+	expect(t, st, 207, b)
+	has(t, b, "Original", before)
+	lacks(t, b, "Changed")
+}
+
+func TestExtendedMKCOLPropertyFailureResponse(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	tests := []struct {
+		name         string
+		path         string
+		body         string
+		failing      string
+		precondition string
+		dependents   []string
+	}{
+		{
+			name:         "resource type",
+			path:         "/dav/calendars/alice/mkcol-bad-type/",
+			body:         `<D:mkcol xmlns:D="DAV:" xmlns:X="urn:example:test"><D:set><D:prop><D:resourcetype><D:collection/></D:resourcetype><D:displayname>dependent</D:displayname><X:order>dependent</X:order><X:dead>dependent</X:dead></D:prop></D:set></D:mkcol>`,
+			failing:      "<D:resourcetype/>",
+			precondition: "valid-resourcetype",
+			dependents:   []string{"<D:displayname/>", `<order xmlns="urn:example:test"/>`, `<dead xmlns="urn:example:test"/>`},
+		},
+		{
+			name:         "protected property",
+			path:         "/dav/calendars/alice/mkcol-protected/",
+			body:         `<D:mkcol xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example:test"><D:set><D:prop><D:getetag>client</D:getetag></D:prop></D:set><D:set><D:prop><D:resourcetype><D:collection/><C:calendar/></D:resourcetype><D:displayname>dependent</D:displayname><X:order>dependent</X:order></D:prop></D:set></D:mkcol>`,
+			failing:      "<D:getetag/>",
+			precondition: "cannot-modify-protected-property",
+			dependents:   []string{"<D:resourcetype/>", "<D:displayname/>", `<order xmlns="urn:example:test"/>`},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			st, b, _ := c.req("MKCOL", test.path, test.body)
+			expect(t, st, 207, b)
+			has(t, b, "<D:mkcol-response")
+			lacks(t, b, "<D:multistatus")
+			propstat := func(name string) string {
+				m := regexp.MustCompile(`<D:propstat><D:prop>` + regexp.QuoteMeta(name) + `</D:prop>.*?</D:propstat>`).FindString(b)
+				if m == "" {
+					t.Fatalf("missing propstat for %s in %s", name, b)
+				}
+				return m
+			}
+			failure := propstat(test.failing)
+			has(t, failure, "403 Forbidden", test.precondition)
+			for _, name := range test.dependents {
+				has(t, propstat(name), "424 Failed Dependency")
+			}
+			st, b, _ = c.req("PROPFIND", test.path, "", "Depth", "0")
+			expect(t, st, 404, b)
+		})
+	}
+}
+
 func TestIfHeaderSyncToken(t *testing.T) {
 	c := &client{t, newServer(t).URL}
 	c.req("MKCALENDAR", "/dav/calendars/alice/a/", "")

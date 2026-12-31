@@ -757,7 +757,7 @@ func Card(data []byte) (p Parsed, errInner string) {
 	if version != "3.0" && version != "4.0" && version != "2.1" {
 		return p, "<A:valid-address-data/>"
 	}
-	if !checkCardStructured(data, version) || !validCardValues(data, version) {
+	if !checkCardStructured(data, version) || !validCardValues(data, version) || !validCardSemantics(data, version) {
 		return p, "<A:valid-address-data/>"
 	}
 	p.Component = "VCARD"
