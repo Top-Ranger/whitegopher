@@ -67,7 +67,7 @@ type syncReq struct {
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t target) {
-	if t.n != 3 {
+	if t.n != 3 && t.n != 4 {
 		writeError(w, http.StatusForbidden, "<D:supported-report/>")
 		return
 	}
@@ -87,10 +87,14 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t 
 	}
 	isCal := c.Kind == store.KindCalendar
 	switch {
+	case root == cal("free-busy-query") && isCal && c.Special == "":
+		// RFC 4791 7.10: the report targets a collection or a single
+		// calendar object resource.
+		s.freeBusyQuery(w, r, u, c, t, body)
+	case t.n != 3:
+		writeError(w, http.StatusForbidden, "<D:supported-report/>")
 	case root == cal("calendar-multiget") && isCal, root == card("addressbook-multiget") && !isCal:
 		s.multiget(w, r, u, c, body)
-	case root == cal("free-busy-query") && isCal && c.Special == "":
-		s.freeBusyQuery(w, r, u, c, body)
 	case root == cal("calendar-query") && isCal:
 		s.calendarQuery(w, r, u, c, body)
 	case root == card("addressbook-query") && !isCal:
@@ -451,8 +455,9 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 }
 
 // freeBusyQuery answers a free-busy-query REPORT (RFC 4791 7.10) for one
-// calendar with a VFREEBUSY.
-func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
+// calendar collection or, when t names an object, a single calendar object
+// resource, with a VFREEBUSY.
+func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, t target, body []byte) {
 	var req struct {
 		TimeRange timeRange `xml:"urn:ietf:params:xml:ns:caldav time-range"`
 	}
@@ -467,13 +472,27 @@ func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.U
 		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
 		return
 	}
-	c.Transparent = false // asked for explicitly
-	busy, tent, err := s.sched().FreeBusy(u, []store.Collection{c}, start, end)
+	uid := "fb-" + index.ETag([]byte(start.String()+end.String()+c.Slug+t.uri))
+	var busy, tent []sched.Period
+	if t.n == 4 {
+		o, oerr := s.Store.GetObject(c.ID, t.uri)
+		if errors.Is(oerr, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if oerr != nil {
+			s.fail(w, r, oerr)
+			return
+		}
+		busy, tent, err = s.sched().FreeBusyObject(u, o.Data, start, end)
+	} else {
+		c.Transparent = false // asked for explicitly
+		busy, tent, err = s.sched().FreeBusy(u, []store.Collection{c}, start, end)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	uid := "fb-" + index.ETag([]byte(start.String()+end.String()+c.Slug))
 	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Write(sched.RenderFreeBusy("", uid, "", "", start, end, time.Now(), busy, tent))
 }

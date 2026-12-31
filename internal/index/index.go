@@ -99,6 +99,43 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 			return p, "<C:valid-calendar-data/>"
 		}
 	}
+	// RFC 6638 3.2.4.2: every component of a scheduling object resource must
+	// carry the same ORGANIZER value when one is present, and RFC 6638 7.1
+	// requires the SCHEDULE-AGENT parameter to agree on every ORGANIZER and
+	// on every ATTENDEE naming the same calendar user (absent means SERVER).
+	var organizerVal, organizerAgent string
+	attendeeAgent := map[string]string{}
+	agentOf := func(pr *ical.Prop) string {
+		if a := pr.Params.Get("SCHEDULE-AGENT"); a != "" {
+			return strings.ToUpper(a)
+		}
+		return "SERVER"
+	}
+	for _, c := range main {
+		if isXName(c.Name) {
+			continue
+		}
+		if o := c.Props.Get(ical.PropOrganizer); o != nil {
+			v := strings.ToLower(strings.TrimSpace(o.Value))
+			a := agentOf(o)
+			if organizerVal == "" {
+				organizerVal, organizerAgent = v, a
+			} else if v != organizerVal {
+				return p, "<C:same-organizer-in-all-components/>"
+			} else if a != organizerAgent {
+				return p, "<C:valid-calendar-data/>"
+			}
+		}
+		for i := range c.Props[ical.PropAttendee] {
+			at := &c.Props[ical.PropAttendee][i]
+			key := strings.ToLower(strings.TrimSpace(at.Value))
+			a := agentOf(at)
+			if prev, ok := attendeeAgent[key]; ok && prev != a {
+				return p, "<C:valid-calendar-data/>"
+			}
+			attendeeAgent[key] = a
+		}
+	}
 	// RFC 5545 3.1: every content line's name must be an iana-token/x-name
 	// and parameters must be well-formed; 3.3: values must match their
 	// value-type grammar (an unparseable DTSTART/DTEND/DUE/DTSTAMP/DURATION

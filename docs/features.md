@@ -143,28 +143,38 @@ Advertised as `calendar-auto-schedule`; processing is server-side ("implicit").
 - Every user has a scheduling **inbox** (`/dav/calendars/<user>/inbox/`, read
   only except for deleting items) and an **outbox** (`.../outbox/`, POST only,
   with `Content-Type: text/calendar` required on the POST).
-  The names `inbox` and `outbox` are reserved. Inbox items older than
-  `scheduling.inbox_retention_days` (90) are pruned; clients are told through sync.
+  The names `inbox` and `outbox` are reserved. Every delivery is appended as a
+  new inbox message (earlier messages are never overwritten); inbox items older
+  than `scheduling.inbox_retention_days` (90) are pruned; clients are told
+  through sync.
 - Users are matched by account **email** (case-insensitive, unique) or
   principal URL; both appear in `calendar-user-address-set`.
 - An organizer saving or deleting an event sends REQUEST or CANCEL to the
   attendees; an attendee changing their answer (or deleting the event) sends a
-  REPLY. Local recipients get the iTIP message in their inbox **and** the event
-  in their default calendar (chosen in the admin UI or with
-  `schedule-default-calendar-URL`). Replies update the organizer's copy, and
-  delivery results are recorded as `SCHEDULE-STATUS`. A reply to a single
-  instance of a recurring series creates the matching override in the
-  organizer's copy. Attendees with
-  `SCHEDULE-AGENT=CLIENT` are left to the client.
+  REPLY, and an attendee adding an `EXDATE` declines that recurrence instance
+  with a REPLY (RFC 6638 3.2.2.1). Local recipients get the iTIP message in
+  their inbox **and** the event in their default calendar (chosen in the admin
+  UI or with `schedule-default-calendar-URL`; the property is published only
+  when explicitly set, and deleting the default calendar or setting the
+  property to an invalid target fails with `default-calendar-needed` resp.
+  `valid-schedule-default-calendar-URL`, RFC 6638 9.2). Replies update the
+  organizer's copy, and delivery results are recorded as `SCHEDULE-STATUS`.
+  A reply to a single instance of a recurring series creates the matching
+  override in the organizer's copy. Attendees with
+  `SCHEDULE-AGENT=CLIENT` are left to the client; the parameter must agree
+  across all components of an object (RFC 6638 7.1) and is never included in
+  delivered messages. `SCHEDULE-FORCE-SEND=REQUEST` (organizer) resp. `=REPLY`
+  (attendee) forces a message for an otherwise insignificant change; unknown
+  values are ignored and reported with status `2.3`, and the parameter is
+  removed from the stored object after processing (RFC 6638 7.2).
 - Attendees without an account get an iMIP email when `smtp` is configured;
-  otherwise they are marked `5.3` (no scheduling support).
+  otherwise they are marked `3.7` (address not recognized, RFC 6638 3.2.9).
 - `Schedule-Tag` (header and `CALDAV:schedule-tag` property) on scheduling
   objects, and `If-Schedule-Tag-Match` on `PUT`/`DELETE` (`412` on mismatch).
-  The tag changes when the organizer makes a *significant* change (start, end,
-  duration, due, recurrence rule/dates/exceptions, status, location, a higher
-  `SEQUENCE`, or an instance added or removed) and whenever the server applies
-  a REQUEST, CANCEL or REPLY to a copy. `Schedule-Reply: F` keeps an
-  attendee's change or deletion from being sent to the organizer.
+  The tag changes on **any** direct change to the object (RFC 6638 3.2.10) and
+  whenever the server applies a REQUEST, CANCEL or REPLY to a copy.
+  `Schedule-Reply: F` keeps an attendee's change or deletion from being sent
+  to the organizer.
 - Local attendees can also get a plain-text email (title, day and time,
   organizer, location; no attachment) when they are invited to a **new** event
   or an event is cancelled, deleted, or they are removed from it. This is for
@@ -208,8 +218,13 @@ that send `If-Match` are not affected.
 
 ## Free-busy
 
-- `free-busy-query` on a calendar, and VFREEBUSY requests POSTed to the outbox
-  (per-recipient `schedule-response`).
+- `free-busy-query` on a calendar or a single calendar object resource, and
+  VFREEBUSY requests POSTed to the outbox (per-recipient `schedule-response`).
+  Outbox free-busy REQUESTs are validated against the RFC 5546 3.3.2
+  restrictions (single VFREEBUSY, required UID/DTSTAMP/DTSTART/DTEND/ORGANIZER,
+  at least one ATTENDEE, no FREEBUSY/DURATION/REQUEST-STATUS/URL properties,
+  UTC date-times); violations get `400 valid-scheduling-message`, an organizer
+  that is not the poster gets `403 valid-organizer`.
 - Busy time comes from all of a user's calendars that are not marked
   transparent (`schedule-calendar-transp`), with recurrences expanded, overrides
   and cancelled instances honored, `TRANSP` and `STATUS` respected, tentative
@@ -250,8 +265,9 @@ towards the sharee's availability.
   resources for owners, and `CS:invite-reply` POSTs to the home set to accept or
   decline. Notifications are dismissed with `DELETE` and syncable with
   `sync-collection`. The standard `DAV:share-resource` POST (read, read-write,
-  no-access) works on the same invitations. `DAV` advertises
-  `calendarserver-sharing` and `resource-sharing`.
+  no-access) works on the same invitations and answers `204 No Content`
+  (draft-pot-webdav-resource-sharing 4.3.1); `CS:share` keeps its `200`.
+  `DAV` advertises `calendarserver-sharing` and `resource-sharing`.
 
 - **Public links**: the owner of a calendar or address book can turn on a
   read-only link (*Collection → Public link*) that works without a login:

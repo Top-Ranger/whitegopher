@@ -209,7 +209,7 @@ func TestCalendarTimezoneValidation(t *testing.T) {
 	base := string(ev(""))
 	zone := "BEGIN:VTIMEZONE\r\nTZID:Test/Zone\r\nBEGIN:STANDARD\r\nDTSTART:20260101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
 	withZone := func(tzid string) []byte {
-		return []byte(strings.Replace(base, "BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1) )
+		return []byte(strings.Replace(base, "BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1))
 	}
 	_ = withZone
 	// Bare TZID without any VTIMEZONE stays accepted (interop, features.md).

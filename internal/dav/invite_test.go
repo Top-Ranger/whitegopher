@@ -99,11 +99,11 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 		return `<D:share-resource xmlns:D="DAV:"><D:sharee><D:href>mailto:bob@example.com</D:href><D:share-access><D:` + access + `/></D:share-access></D:sharee></D:share-resource>`
 	}
 	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", srBody("no-access"), "Content-Type", "application/xml")
-	expect(t, st, 200, body)
+	expect(t, st, 204, body)
 	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev.ics", "")
 	expect(t, st, 404, body)
 	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", srBody("read"), "Content-Type", "application/xml")
-	expect(t, st, 200, body)
+	expect(t, st, 204, body)
 	_, body, _ = a.req("PROPFIND", "/dav/calendars/alice/main/", inviteProps, "Depth", "0")
 	has(t, body, "<S:invite-noresponse/>", "<S:read/>")
 	st, body = reply("invite-declined", `<CS:hosturl><D:href>/dav/calendars/alice/main/</D:href></CS:hosturl>`)

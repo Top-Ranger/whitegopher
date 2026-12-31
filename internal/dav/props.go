@@ -166,8 +166,13 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 		p[dav("current-user-privilege-set")] = privInbox
 		p[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>")
 		p[cal("supported-collation-set")] = collationsCal
-		if def, err := s.Store.DefaultCalendar(u, "VEVENT"); err == nil {
-			p[cal("schedule-default-calendar-URL")] = hrefXML(s.collHref("calendars", u.Username, def.Slug))
+		// RFC 6638 9.2: the property is published only when the user has
+		// explicitly chosen a default calendar; the server's internal
+		// delivery fallback is not advertised as the property.
+		if u.DefaultCalendar != "" {
+			if def, err := s.Store.GetCollection(u.ID, store.KindCalendar, u.DefaultCalendar); err == nil && def.Special == "" {
+				p[cal("schedule-default-calendar-URL")] = hrefXML(s.collHref("calendars", u.Username, def.Slug))
+			}
 		}
 	} else if c.Special == store.SpecialNotification {
 		p[dav("resourcetype")] = "<D:collection/><S:notification/>"
@@ -283,7 +288,9 @@ func (s *Server) objectRes(u store.User, c store.Collection, o store.Object) res
 	// object resources MUST be advertised in supported-report-set.
 	if c.Special != store.SpecialNotification {
 		if c.Kind == store.KindCalendar {
-			r.props[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>")
+			// RFC 4791 7.1: the calendaring reports are advertised on
+			// calendar object resources as well as collections.
+			r.props[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>", "<C:free-busy-query/>")
 		} else {
 			r.props[dav("supported-report-set")] = reportSet("<A:addressbook-multiget/>", "<A:addressbook-query/>")
 		}

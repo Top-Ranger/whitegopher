@@ -238,6 +238,7 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	type change struct {
 		name   xml.Name
 		status int
+		errXML string
 	}
 	var changes []change
 	updated, failed := c, false
@@ -245,21 +246,32 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	apply := func(items []propItem, remove bool) {
 		for _, it := range items {
 			known, ok := applyProp(&updated, it, remove)
+			errXML := ""
+			st := http.StatusOK
 			if c.Special == store.SpecialInbox && it.XMLName == cal("schedule-default-calendar-URL") {
-				known, ok = s.inboxDefault(u, it, remove, &newDefault)
+				// RFC 6638 9.2: an href that does not reference a valid
+				// calendar collection fails valid-schedule-default-calendar-URL
+				// with 403.
+				var derr string
+				known, ok, derr = s.inboxDefault(u, it, remove, &newDefault)
+				if derr != "" {
+					errXML = derr
+					st = http.StatusForbidden
+				}
 			} else if c.Special != "" {
 				known = false // nothing else on the inbox is settable
 			} else if c.Access != "" && !shareeSettable(it) {
 				known = false // sharees may only change their own presentation
 			}
-			st := http.StatusOK
-			if !known {
-				st = http.StatusForbidden
-			} else if !ok {
-				st = http.StatusConflict
+			if errXML == "" {
+				if !known {
+					st = http.StatusForbidden
+				} else if !ok {
+					st = http.StatusConflict
+				}
 			}
 			failed = failed || st != http.StatusOK
-			changes = append(changes, change{it.XMLName, st})
+			changes = append(changes, change{it.XMLName, st, errXML})
 		}
 	}
 	for _, x := range pu.Set {
@@ -290,23 +302,32 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 		}
 	}
 
-	byStatus := map[int][]xml.Name{}
-	var order []int
+	type group struct {
+		status int
+		errXML string
+	}
+	byStatus := map[group][]xml.Name{}
+	var order []group
 	for _, ch := range changes {
-		if _, seen := byStatus[ch.status]; !seen {
-			order = append(order, ch.status)
+		g := group{ch.status, ch.errXML}
+		if _, seen := byStatus[g]; !seen {
+			order = append(order, g)
 		}
-		byStatus[ch.status] = append(byStatus[ch.status], ch.name)
+		byStatus[g] = append(byStatus[g], ch.name)
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n<D:multistatus" + nsDecl + "><D:response>")
 	b.WriteString(hrefXML(s.collHref(areaOf(c.Kind), u.Username, c.Slug)))
-	for _, st := range order {
+	for _, g := range order {
 		b.WriteString("<D:propstat><D:prop>")
-		for _, n := range byStatus[st] {
+		for _, n := range byStatus[g] {
 			b.WriteString("<" + qname(n) + "/>")
 		}
-		b.WriteString("</D:prop><D:status>HTTP/1.1 " + strconv.Itoa(st) + " " + http.StatusText(st) + "</D:status></D:propstat>")
+		b.WriteString("</D:prop><D:status>HTTP/1.1 " + strconv.Itoa(g.status) + " " + http.StatusText(g.status) + "</D:status>")
+		if g.errXML != "" {
+			b.WriteString("<D:error>" + g.errXML + "</D:error>")
+		}
+		b.WriteString("</D:propstat>")
 	}
 	b.WriteString("</D:response></D:multistatus>")
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
@@ -599,6 +620,12 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		// RFC 6638 9.2: deleting the calendar collection referenced by the
+		// user's schedule-default-calendar-URL fails default-calendar-needed.
+		if c.Kind == store.KindCalendar && u.DefaultCalendar == c.Slug {
+			writeError(w, http.StatusForbidden, "<C:default-calendar-needed/>")
+			return
+		}
 		if err := s.Store.DeleteCollection(c.ID); err != nil {
 			s.fail(w, r, err)
 			return
@@ -796,25 +823,33 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 
 // inboxDefault validates a schedule-default-calendar-URL update; the new
 // calendar slug is recorded in out and applied if the whole PROPPATCH succeeds.
-func (s *Server) inboxDefault(u store.User, it propItem, remove bool, out **string) (known, ok bool) {
+// An href that does not reference a valid calendar collection of the user
+// fails the valid-schedule-default-calendar-URL precondition (RFC 6638 9.2),
+// reported via errXML.
+func (s *Server) inboxDefault(u store.User, it propItem, remove bool, out **string) (known, ok bool, errXML string) {
+	const precondition = "<C:valid-schedule-default-calendar-URL/>"
 	slug := ""
 	if !remove {
 		if len(it.Children) == 0 {
-			return true, false
+			return true, false, precondition
 		}
 		pu, err := url.Parse(strings.TrimSpace(it.Children[0].Text))
 		base := s.homeHref("calendars", u.Username)
 		if err != nil || !strings.HasPrefix(pu.Path, base) {
-			return true, false
+			return true, false, precondition
 		}
 		slug = strings.Trim(strings.TrimPrefix(pu.Path, base), "/")
+		// The href must name a collection itself, not an object in one.
+		if slug == "" || strings.Contains(slug, "/") {
+			return true, false, precondition
+		}
 		c, err := s.Store.GetCollection(u.ID, store.KindCalendar, slug)
 		if err != nil || c.Special != "" {
-			return true, false
+			return true, false, precondition
 		}
 	}
 	*out = &slug
-	return true, true
+	return true, true, ""
 }
 
 // outbox serves the virtual scheduling outbox at calendars/<user>/outbox/.
@@ -1023,6 +1058,12 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 			s.fail(w, r, err)
 			return
 		}
+	}
+	if root == dav("share-resource") {
+		// draft-pot-webdav-resource-sharing 4.3.1: a successful
+		// share-resource POST responds with 204 No Content.
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	w.WriteHeader(http.StatusOK)
 }

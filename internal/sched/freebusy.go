@@ -171,6 +171,20 @@ func union(ps []Period) []Period {
 
 // FreeBusy computes u's busy time in [start, end) over the given calendars.
 // Transparent calendars are skipped.
+// FreeBusyObject computes the busy periods of a single calendar object
+// within [start, end): RFC 4791 7.10 allows the free-busy-query REPORT to
+// target a calendar object resource directly.
+func (s *Service) FreeBusyObject(u store.User, data []byte, start, end time.Time) (busy, tentative []Period, err error) {
+	cal, err := decode(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	isMe := func(addr string) bool { return s.isUser(addr, u) }
+	all := busyInstances(schedulable(cal), start, end, isMe)
+	busy, tentative = mergePeriods(all, start, end)
+	return busy, tentative, nil
+}
+
 func (s *Service) FreeBusy(u store.User, colls []store.Collection, start, end time.Time) (busy, tentative []Period, err error) {
 	from, to := start.Unix(), end.Unix()
 	isMe := func(addr string) bool { return s.isUser(addr, u) }
