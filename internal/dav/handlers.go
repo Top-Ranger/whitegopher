@@ -509,6 +509,16 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 			return
 		}
 	}
+	// RFC 5545 3.1.4/6: iCalendar streams are UTF-8 and applications
+	// MUST accept UTF-8 or US-ASCII; any other declared charset is
+	// deprecated. Objects are stored and returned verbatim as
+	// charset=utf-8, so a body declared in another charset cannot be
+	// honored: the media type is unsupported for this method
+	// (RFC 9110 15.5.16). The same holds for vCard.
+	if ch := params["charset"]; ch != "" && !strings.EqualFold(ch, "utf-8") && !strings.EqualFold(ch, "us-ascii") {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		s.fail(w, r, err)

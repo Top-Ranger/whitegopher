@@ -2,6 +2,7 @@ package dav_test
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -623,4 +624,56 @@ func TestUnicodeCasemapDecomposition(t *testing.T) {
 	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/uc/", body, "Depth", "1")
 	expect(t, st, 207, b)
 	has(t, b, "c.vcf")
+}
+
+func TestPutCharsetUnsupported(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/cs/", "")
+	// RFC 5545 6: UTF-8 and US-ASCII must be accepted, in any case.
+	for i, ct := range []string{"text/calendar; charset=utf-8", "text/calendar; charset=UTF-8", "text/calendar; charset=us-ascii", "text/calendar"} {
+		ev := event("cs"+strconv.Itoa(i), "charset", "20260301T120000Z", "20260301T130000Z", "")
+		st, b, _ := c.req("PUT", "/dav/calendars/alice/cs/ok"+strconv.Itoa(i)+".ics", ev, "Content-Type", ct)
+		expect(t, st, 201, b)
+	}
+	// Any other declared charset cannot be honored: objects are stored
+	// and returned verbatim as charset=utf-8, so the media type is
+	// unsupported for the method (RFC 9110 15.5.16) and nothing is
+	// stored.
+	for _, ct := range []string{"text/calendar; charset=bogus-charset-xyz", "text/calendar; charset=iso-8859-1"} {
+		ev := event("csbad", "charset", "20260301T120000Z", "20260301T130000Z", "")
+		st, b, _ := c.req("PUT", "/dav/calendars/alice/cs/bad.ics", ev, "Content-Type", ct)
+		expect(t, st, 415, b)
+		st, b, _ = c.req("GET", "/dav/calendars/alice/cs/bad.ics", "")
+		expect(t, st, 404, b)
+	}
+	// The same rule applies to vCard PUTs.
+	c.req("MKCOL", "/dav/addressbooks/alice/cs/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	st, b, _ := c.req("PUT", "/dav/addressbooks/alice/cs/bad.vcf", vcf, "Content-Type", "text/vcard; charset=iso-8859-1")
+	expect(t, st, 415, b)
+	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/cs/ok.vcf", vcf, "Content-Type", "text/vcard; charset=utf-8")
+	expect(t, st, 201, b)
+}
+
+func TestSyncLevelValidation(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/sl/", "")
+	c.req("PUT", "/dav/calendars/alice/sl/1.ics", event("sl1", "one", "20260301T120000Z", "20260301T130000Z", ""))
+	report := func(levelXML string) (int, string) {
+		body := `<d:sync-collection xmlns:d="DAV:"><d:sync-token></d:sync-token>` + levelXML + `<d:prop><d:getetag/></d:prop></d:sync-collection>`
+		st, b, _ := c.req("REPORT", "/dav/calendars/alice/sl/", body, "Depth", "0")
+		return st, b
+	}
+	// RFC 6578 6.3: the text MUST be "1" or "infinite".
+	st, b := report(`<d:sync-level>1</d:sync-level>`)
+	expect(t, st, 207, b)
+	has(t, b, "1.ics")
+	st, b = report(`<d:sync-level>infinite</d:sync-level>`)
+	expect(t, st, 207, b)
+	has(t, b, "1.ics")
+	// A missing element, an empty element, and any other text violate
+	// the RFC 6578 6.1 DTD and are bad requests.
+	for _, levelXML := range []string{"", `<d:sync-level></d:sync-level>`, `<d:sync-level/>`, `<d:sync-level>2</d:sync-level>`, `<d:sync-level>0</d:sync-level>`, `<d:sync-level>banana</d:sync-level>`} {
+		st, b = report(levelXML)
+		expect(t, st, 400, b)
+	}
 }

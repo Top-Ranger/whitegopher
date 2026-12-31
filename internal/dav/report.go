@@ -112,7 +112,7 @@ type multigetReq struct {
 
 type syncReq struct {
 	Token string    `xml:"DAV: sync-token"`
-	Level string    `xml:"DAV: sync-level"`
+	Level *string   `xml:"DAV: sync-level"`
 	Prop  *propList `xml:"DAV: prop"`
 }
 
@@ -241,7 +241,15 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 
 func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
 	var req syncReq
-	if err := xml.Unmarshal(body, &req); err != nil || (req.Level != "" && req.Level != "1") {
+	if err := xml.Unmarshal(body, &req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// RFC 6578 6.1/6.3: the request MUST contain one sync-level element
+	// whose text is "1" or "infinite"; a missing element or any other
+	// text is a bad request. Collections are flat, so both levels
+	// report the same member set.
+	if req.Level == nil || (*req.Level != "1" && *req.Level != "infinite") {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}

@@ -78,7 +78,10 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `supported-address-data`, and so does an unsupported `version` parameter
   (anything but `2.0` for calendars, `2.1`/`3.0`/`4.0` for address books —
   RFC 4791 §5.3.2.1 / RFC 6352 §6.3.2.1 treat the parameter as part of the
-  media type). Objects are validated on `PUT`
+  media type). A `charset` parameter other than `utf-8`/`us-ascii` (any
+  case) gets `415`, since objects are stored and returned verbatim as
+  UTF-8 and another declared charset cannot be honored (RFC 5545 §3.1.4/§6,
+  RFC 9110 §15.5.16). Objects are validated on `PUT`
   (iCalendar 2.0 with the mandatory `PRODID`, vCard 2.1/3.0/4.0 with the
   mandatory `FN` and `UID`, one UID per object, allowed component
   types; UTF-8 required — RFC 5545 §3.1 / RFC 6350 §3.2 — with a leading BOM
@@ -102,6 +105,10 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `free-busy-query`. The `Depth` header is enforced where the RFCs require it:
   `sync-collection` only with `Depth: 0` (`400` otherwise, RFC 6578 3.6) and
   `addressbook-query` only with a `Depth` header of `0` or `1` (RFC 6352 8.6).
+  `sync-collection` also requires exactly one `sync-level` element whose
+  text is `1` or `infinite` (RFC 6578 6.1/6.3); anything else — including a
+  missing or empty element — gets `400`. Collections are flat, so both
+  levels report the same members.
   Invalid filter attributes — unknown `test`/`match-type`, malformed
   or inverted `time-range`, and constructs the RFC DTDs rule out
   (`is-not-defined` combined with `text-match`/`param-filter`, a
