@@ -366,8 +366,8 @@ CalConnect caldavtester suite):
 - **Validation is permissive where the RFCs only say SHOULD.** Some objects
   Apple CalendarServer rejects with `403` (problem `EXDATE` combinations,
   duplicate alarms, …) are accepted; RFC 4791 §5.3.2 only requires rejecting
-  unparseable or wrong-component data. The RFC 5545/6350 MUSTs are enforced:
-  `PRODID`, `FN` and `UID` must be present (`403 valid-calendar-data` /
+  unparseable or wrong-component data. The enforced MUSTs are: `PRODID`,
+  `FN` and `UID` must be present (`403 valid-calendar-data` /
   `valid-address-data`), so a card without a `UID` is rejected on `PUT` — the
   importer still keeps such objects, importing them without index data.
   Structured vCard values follow the versioned ABNFs: a 3.0 card must carry an
@@ -377,7 +377,12 @@ CalConnect caldavtester suite):
   exactly five and `ADR` at exactly seven components (RFC 6350 §6.2.2/§6.3.1);
   violations get `403 valid-address-data`. Scheduling messages posted to the
   outbox must likewise carry exactly one `PRODID` and one `VERSION:2.0`
-  (RFC 5545 §3.7.3/§3.7.4).
+  (RFC 5545 §3.7.3/§3.7.4). **Known limitation:** value-level syntax beyond
+  that is not validated — date/time formats (`BDAY`, `REV`), token values
+  (`CLASS`, `KIND`, `GENDER`), parameter values (`LANGUAGE`, `TYPE`, `PREF`,
+  `PID`), property cardinality beyond `UID` and escaping rules (an unescaped
+  comma in `ORG` or `FN` is accepted, as real clients send it) — so cards
+  violating those RFC 2426/6350 rules are stored instead of rejected.
 - **`sync-collection` (RFC 6578) works on calendar/address book collections
   with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
   a `sync-level` other than `1` gets `400`, a missing one is treated as `1`
