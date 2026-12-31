@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -402,7 +403,14 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	// The Content-Type is required: without it the media type is unknown, so
 	// the supported-calendar-data / supported-address-data precondition cannot
 	// be verified. text/x-vcard is accepted as a legacy alias for vCard.
-	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
+	// The version parameter is part of the media type (RFC 4791 5.3.2.1,
+	// RFC 6352 6.3.2.1): an unsupported version violates supported-calendar-data
+	// / supported-address-data, not valid-calendar-data.
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	ct := strings.ToLower(strings.TrimSpace(mediaType))
+	if err != nil {
+		ct = ""
+	}
 	okType := (isCal && ct == "text/calendar") || (!isCal && (ct == "text/vcard" || ct == "text/x-vcard"))
 	if !okType {
 		if isCal {
@@ -411,6 +419,20 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
 		}
 		return
+	}
+	if v := params["version"]; v != "" {
+		supported := v == "2.0"
+		if !isCal {
+			supported = v == "3.0" || v == "4.0" || v == "2.1"
+		}
+		if !supported {
+			if isCal {
+				writeError(w, http.StatusForbidden, "<C:supported-calendar-data/>")
+			} else {
+				writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+			}
+			return
+		}
 	}
 	data, err := io.ReadAll(r.Body)
 	if err != nil {

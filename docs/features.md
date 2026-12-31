@@ -75,7 +75,10 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   (`text/calendar` for calendars; `text/vcard` — or the legacy alias
   `text/x-vcard` — for address books), since without it the media type cannot be
   checked; anything else gets `403 supported-calendar-data` /
-  `supported-address-data`. Objects are validated on `PUT`
+  `supported-address-data`, and so does an unsupported `version` parameter
+  (anything but `2.0` for calendars, `2.1`/`3.0`/`4.0` for address books —
+  RFC 4791 §5.3.2.1 / RFC 6352 §6.3.2.1 treat the parameter as part of the
+  media type). Objects are validated on `PUT`
   (iCalendar 2.0 with the mandatory `PRODID`, vCard 2.1/3.0/4.0 with the
   mandatory `FN` and `UID`, one UID per object, allowed component
   types; UTF-8 required — RFC 5545 §3.1 / RFC 6350 §3.2 — with a leading BOM
@@ -367,6 +370,14 @@ CalConnect caldavtester suite):
   `PRODID`, `FN` and `UID` must be present (`403 valid-calendar-data` /
   `valid-address-data`), so a card without a `UID` is rejected on `PUT` — the
   importer still keeps such objects, importing them without index data.
+  Structured vCard values follow the versioned ABNFs: a 3.0 card must carry an
+  `N` property (RFC 2426 profile notes) with 1–5 components and `ADR` with
+  1–7 components (`n-value = 0*4(text-value *("," text-value) ";") text-value`,
+  `adr-value = 0*6(text-value ";") text-value`), while a 4.0 card fixes `N` at
+  exactly five and `ADR` at exactly seven components (RFC 6350 §6.2.2/§6.3.1);
+  violations get `403 valid-address-data`. Scheduling messages posted to the
+  outbox must likewise carry exactly one `PRODID` and one `VERSION:2.0`
+  (RFC 5545 §3.7.3/§3.7.4).
 - **`sync-collection` (RFC 6578) works on calendar/address book collections
   with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
   a `sync-level` other than `1` gets `400`, a missing one is treated as `1`

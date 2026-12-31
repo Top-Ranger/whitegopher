@@ -430,6 +430,119 @@ func checkLines(data []byte) bool {
 	return true
 }
 
+// cardNameChar reports whether c is valid in a group, property or parameter
+// name (RFC 6350 3.3, RFC 2426 2.2).
+func cardNameChar(c byte) bool {
+	return c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// cardField splits one logical content line into its upper-cased property
+// name and raw value, mirroring the grammar checkLines enforces.
+func cardField(line []byte) (name string, value []byte, ok bool) {
+	i := 0
+	for i < len(line) && cardNameChar(line[i]) {
+		i++
+	}
+	if i == 0 {
+		return "", nil, false
+	}
+	start := 0
+	if i < len(line) && line[i] == '.' {
+		i++
+		start = i
+		for i < len(line) && cardNameChar(line[i]) {
+			i++
+		}
+		if i == start {
+			return "", nil, false
+		}
+	}
+	name = strings.ToUpper(string(line[start:i]))
+	for i < len(line) && line[i] != ':' {
+		if line[i] == '"' {
+			i++
+			for i < len(line) && line[i] != '"' {
+				i++
+			}
+			if i >= len(line) {
+				return "", nil, false
+			}
+		}
+		i++
+	}
+	if i >= len(line) {
+		return "", nil, false
+	}
+	return name, line[i+1:], true
+}
+
+// cardComponents counts the SEMI-COLON-separated components of a structured
+// value; a backslash escapes the following character (RFC 6350 3.3).
+func cardComponents(value []byte) int {
+	n := 1
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' {
+			i++
+			continue
+		}
+		if value[i] == ';' {
+			n++
+		}
+	}
+	return n
+}
+
+// checkCardStructured enforces the structured N and ADR value grammars. For
+// 3.0 cards RFC 2426 allows 1-5 N components (n-value = 0*4(text-value
+// *("," text-value) ";") text-value) and 1-7 ADR components (adr-value =
+// 0*6(text-value ";") text-value) and requires N to be present; for 4.0 cards
+// RFC 6350 6.2.2/6.3.1 fix N at five components (N-value = list-component
+// 4(";" list-component)) and ADR at seven.
+func checkCardStructured(data []byte, version string) bool {
+	if version != "3.0" && version != "4.0" {
+		return true
+	}
+	var logical []byte
+	hasN := false
+	check := func(line []byte) bool {
+		name, value, ok := cardField(line)
+		if !ok {
+			return true
+		}
+		switch name {
+		case "N":
+			hasN = true
+			if version == "3.0" {
+				return cardComponents(value) <= 5
+			}
+			return cardComponents(value) == 5
+		case "ADR":
+			if version == "3.0" {
+				return cardComponents(value) <= 7
+			}
+			return cardComponents(value) == 7
+		}
+		return true
+	}
+	for _, ln := range bytes.Split(bytes.ReplaceAll(bytes.TrimPrefix(data, utf8BOM), []byte("\r\n"), []byte("\n")), []byte("\n")) {
+		if len(ln) == 0 {
+			continue
+		}
+		if ln[0] == ' ' || ln[0] == '\t' {
+			logical = append(logical, ln[1:]...)
+			continue
+		}
+		if logical != nil && !check(logical) {
+			return false
+		}
+		logical = append([]byte(nil), ln...)
+	}
+	if logical != nil && !check(logical) {
+		return false
+	}
+	return version != "3.0" || hasN
+}
+
 // occurrenceBounds computes unix-second bounds over all components of one
 // object. Anything it cannot determine yields NULL (unknown/unbounded),
 // which keeps the object a candidate for every time-range query.
@@ -596,7 +709,11 @@ func Card(data []byte) (p Parsed, errInner string) {
 	if _, err := dec.Decode(); !errors.Is(err, io.EOF) {
 		return p, "<A:valid-address-data/>" // more than one card
 	}
-	if v := card.Value(vcard.FieldVersion); v != "3.0" && v != "4.0" && v != "2.1" {
+	version := card.Value(vcard.FieldVersion)
+	if version != "3.0" && version != "4.0" && version != "2.1" {
+		return p, "<A:valid-address-data/>"
+	}
+	if !checkCardStructured(data, version) {
 		return p, "<A:valid-address-data/>"
 	}
 	p.Component = "VCARD"

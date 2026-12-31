@@ -220,3 +220,25 @@ func TestCardDAVFilterAttributeValidation(t *testing.T) {
 		has(t, b, "1.vcf")
 	}
 }
+
+func TestPutContentTypeVersionPrecondition(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/v/", "")
+	body := event("v1", "one", "20260301T120000Z", "20260301T130000Z", "")
+	// RFC 4791 5.3.2.1: an unsupported media type version violates
+	// supported-calendar-data, not valid-calendar-data.
+	for _, version := range []string{"1.0", "9.9"} {
+		st, b, _ := c.req("PUT", "/dav/calendars/alice/v/"+version+".ics", body, "Content-Type", "text/calendar; version="+version)
+		expect(t, st, 403, b)
+		has(t, b, "supported-calendar-data")
+		lacks(t, b, "valid-calendar-data")
+	}
+	st, b, _ := c.req("PUT", "/dav/calendars/alice/v/ok.ics", body, "Content-Type", "text/calendar; charset=utf-8; version=2.0")
+	expect(t, st, 201, b)
+	c.req("MKCOL", "/dav/addressbooks/alice/vab/", `<mkcol xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><c:addressbook/></resourcetype></prop></set></mkcol>`)
+	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/vab/bad.vcf", vcf, "Content-Type", "text/vcard; version=9.9")
+	expect(t, st, 403, b)
+	has(t, b, "supported-address-data")
+	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/vab/ok.vcf", vcf, "Content-Type", "text/vcard; version=3.0")
+	expect(t, st, 201, b)
+}

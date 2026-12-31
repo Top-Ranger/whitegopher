@@ -66,6 +66,23 @@ func TestOutboxFreeBusyValidation(t *testing.T) {
 	st, b = post("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:v1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260202T090000Z\r\nDTEND:20260202T100000Z\r\nORGANIZER:mailto:alice@example.com\r\nATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	expect(t, st, 400, b)
 	has(t, b, "valid-scheduling-message")
+	// RFC 5545 3.7.3/3.7.4: PRODID and VERSION must each appear exactly once.
+	for name, body := range map[string]string{
+		"missing PRODID":    strings.Replace(base, "PRODID:-//t//EN\r\n", "", 1),
+		"duplicate PRODID":  strings.Replace(base, "PRODID:-//t//EN\r\n", "PRODID:-//t//EN\r\nPRODID:-//t2//EN\r\n", 1),
+		"missing VERSION":   strings.Replace(base, "VERSION:2.0\r\n", "", 1),
+		"duplicate VERSION": strings.Replace(base, "VERSION:2.0\r\n", "VERSION:2.0\r\nVERSION:2.0\r\n", 1),
+		"wrong VERSION":     strings.Replace(base, "VERSION:2.0\r\n", "VERSION:1.0\r\n", 1),
+	} {
+		st, b = post(body)
+		if st != 400 {
+			t.Errorf("%s: status %d, want 400; body: %s", name, st, b)
+			continue
+		}
+		if !strings.Contains(b, "valid-scheduling-message") {
+			t.Errorf("%s: missing valid-scheduling-message in %s", name, b)
+		}
+	}
 }
 
 func TestSchedulingObjectConsistency(t *testing.T) {

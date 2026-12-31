@@ -26,7 +26,7 @@ func TestCalendarValidationEncoding(t *testing.T) {
 }
 
 func TestCardValidation(t *testing.T) {
-	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Bob\r\nEND:VCARD\r\n"
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Bob\r\nN:Bob;;;\r\nEND:VCARD\r\n"
 	if _, bad := Card([]byte(card)); bad != "" {
 		t.Fatalf("valid card rejected: %s", bad)
 	}
@@ -58,6 +58,45 @@ func TestCardValidation(t *testing.T) {
 	noProd := strings.Replace(string(ev("")), "PRODID:-//t//EN\r\n", "", 1)
 	if _, bad := Calendar([]byte(noProd), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
 		t.Fatalf("missing prodid: %q", bad)
+	}
+}
+
+func TestCardStructuredValues(t *testing.T) {
+	wrap := func(version, props string) []byte {
+		return []byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:c1\r\nFN:Bob\r\n" + props + "END:VCARD\r\n")
+	}
+	cases := []struct {
+		name  string
+		data  []byte
+		valid bool
+	}{
+		{"3.0 N one component", wrap("3.0", "N:Bob\r\n"), true},
+		{"3.0 N four components", wrap("3.0", "N:Too;Few;;\r\n"), true},
+		{"3.0 N five components", wrap("3.0", "N:A;B;C;D;E\r\n"), true},
+		{"3.0 N six components", wrap("3.0", "N:A;B;C;D;E;F\r\n"), false},
+		{"3.0 N missing", wrap("3.0", ""), false},
+		{"3.0 N escaped semicolon", wrap("3.0", "N:A\\;B;C;;\r\n"), true},
+		{"3.0 N grouped", wrap("3.0", "item1.N:A;B;C;D;E\r\n"), true},
+		{"3.0 ADR six components", wrap("3.0", "N:Bob;;;\r\nADR:;;Street;Town;Region;12345\r\n"), true},
+		{"3.0 ADR seven components", wrap("3.0", "N:Bob;;;\r\nADR:;;Street;Town;Region;12345;Country\r\n"), true},
+		{"3.0 ADR eight components", wrap("3.0", "N:Bob;;;\r\nADR:;;Street;Town;Region;12345;Country;Extra\r\n"), false},
+		{"4.0 N missing optional", wrap("4.0", ""), true},
+		{"4.0 N five components", wrap("4.0", "N:A;B;C;D;E\r\n"), true},
+		{"4.0 N four components", wrap("4.0", "N:Too;Few;;\r\n"), false},
+		{"4.0 N six components", wrap("4.0", "N:A;B;C;D;E;F\r\n"), false},
+		{"4.0 ADR seven components", wrap("4.0", "ADR:;;Street;Town;Region;12345;Country\r\n"), true},
+		{"4.0 ADR six components", wrap("4.0", "ADR:;;Street;Town;Region;12345\r\n"), false},
+		{"4.0 ADR eight components", wrap("4.0", "ADR:;;Street;Town;Region;12345;Country;Extra\r\n"), false},
+		{"2.1 unchanged", wrap("2.1", "N:A;B;C;D;E;F;G\r\n"), true},
+	}
+	for _, tc := range cases {
+		_, bad := Card(tc.data)
+		if tc.valid && bad != "" {
+			t.Errorf("%s: rejected: %s", tc.name, bad)
+		}
+		if !tc.valid && bad != "<A:valid-address-data/>" {
+			t.Errorf("%s: got %q, want valid-address-data", tc.name, bad)
+		}
 	}
 }
 
@@ -262,7 +301,7 @@ func TestSplitUTF8FoldAccepted(t *testing.T) {
 		t.Fatalf("split utf-8 fold: got %q", bad)
 	}
 	// The same split in a vCard is valid too (RFC 6350 3.2/3.3).
-	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:caf\xc3\r\n \xa9\r\nEND:VCARD\r\n"
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:caf\xc3\r\n \xa9\r\nN:Bob;;;\r\nEND:VCARD\r\n"
 	if _, bad := Card([]byte(card)); bad != "" {
 		t.Fatalf("split utf-8 card: got %q", bad)
 	}

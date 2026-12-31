@@ -105,6 +105,14 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 	if len(methods) != 1 || !itipMethods[method] || len(comps) == 0 {
 		return nil, ErrInvalidMessage
 	}
+	// RFC 5545 3.7.3/3.7.4: PRODID and VERSION MUST each be specified once
+	// in the VCALENDAR component, VERSION with the value 2.0.
+	if v := cal.Props.Values(ical.PropVersion); len(v) != 1 || strings.TrimSpace(v[0].Value) != "2.0" {
+		return nil, ErrInvalidMessage
+	}
+	if p := cal.Props.Values(ical.PropProductID); len(p) != 1 || strings.TrimSpace(p[0].Value) == "" {
+		return nil, ErrInvalidMessage
+	}
 	first := comps[0]
 	// RFC 5546 3.2: every iTIP message MUST carry a UID in its component.
 	if getValue(first, ical.PropUID) == "" {
