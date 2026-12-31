@@ -42,6 +42,11 @@ type PutCond struct {
 	IfMatch func(etag string) bool
 	// AllowDupUID skips the UID-uniqueness check (used when importing).
 	AllowDupUID bool
+	// IgnoreUIDURI excludes an additional URI from the UID-uniqueness check.
+	// A MOVE within one collection renames the source, so the source URI must
+	// not count as "UID already in use" (RFC 4791 5.3.2.1 targets other
+	// resources; after the MOVE only the destination keeps the UID).
+	IgnoreUIDURI string
 	// IfScheduleTag, when non-nil, requires the current Schedule-Tag to
 	// satisfy it (If-Schedule-Tag-Match).
 	IfScheduleTag func(tag string) bool
@@ -94,8 +99,13 @@ func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 
 	if !cond.AllowDupUID && o.UID != "" {
 		var other string
-		err = tx.QueryRow(`SELECT uri FROM objects WHERE collection_id = ? AND uid = ? AND uri != ? LIMIT 1`,
-			o.CollectionID, o.UID, o.URI).Scan(&other)
+		q := `SELECT uri FROM objects WHERE collection_id = ? AND uid = ? AND uri != ?`
+		args := []any{o.CollectionID, o.UID, o.URI}
+		if cond.IgnoreUIDURI != "" {
+			q += ` AND uri != ?`
+			args = append(args, cond.IgnoreUIDURI)
+		}
+		err = tx.QueryRow(q+" LIMIT 1", args...).Scan(&other)
 		if err == nil {
 			return false, &UIDConflictError{URI: other}
 		}

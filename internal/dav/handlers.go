@@ -701,6 +701,12 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		s.fail(w, r, err)
 		return
 	}
+	// RFC 6638 3.2.10: If-Schedule-Tag-Match is a precondition on COPY and
+	// MOVE too, not only on PUT and DELETE.
+	if h := r.Header.Get("If-Schedule-Tag-Match"); h != "" && !etagMatcher(h)(obj.ScheduleTag) {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
 
 	// Destination (RFC 4918 10.3): an absolute URI on this origin or an
 	// absolute path; anything else is a bad request.
@@ -753,7 +759,7 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	if ov := strings.TrimSpace(r.Header.Get("Overwrite")); ov != "" {
 		overwrite = strings.EqualFold(ov, "T")
 	}
-	_, dstErr := s.Store.GetObject(dc.ID, dt.uri)
+	dstObj, dstErr := s.Store.GetObject(dc.ID, dt.uri)
 	dstExists := dstErr == nil
 	if dstErr != nil && !errors.Is(dstErr, store.ErrNotFound) {
 		s.fail(w, r, dstErr)
@@ -780,12 +786,39 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		writeError(w, http.StatusForbidden, bad)
 		return
 	}
+	if dstExists && dstObj.UID != "" && p.UID != "" && dstObj.UID != p.UID {
+		// RFC 4791 5.3.2.1: overwriting an existing calendar object resource
+		// with one that has a different UID fails no-uid-conflict.
+		ns := "C"
+		if dc.Kind != store.KindCalendar {
+			ns = "A"
+		}
+		href := s.collHref(areaOf(dc.Kind), u.Username, dc.Slug) + dt.uri
+		writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
+		return
+	}
 
 	no := store.Object{
 		CollectionID: dc.ID, URI: dt.uri, UID: p.UID, ETag: index.ETag(obj.Data), Data: obj.Data,
 		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
 	}
-	created, err := s.Store.PutObject(no, store.PutCond{})
+	if obj.ScheduleTag != "" {
+		// RFC 6638 3.2.10: copying or moving a scheduling object resource
+		// creates a new scheduling object resource, which gets its own tag.
+		tag, terr := sched.NewScheduleTag()
+		if terr != nil {
+			s.fail(w, r, terr)
+			return
+		}
+		no.ScheduleTag = tag
+	}
+	cond := store.PutCond{}
+	if r.Method == "MOVE" && dc.ID == src.ID {
+		// Renaming within one collection: the source URI stops existing, so
+		// it must not count as a UID conflict.
+		cond.IgnoreUIDURI = t.uri
+	}
+	created, err := s.Store.PutObject(no, cond)
 	var conflict *store.UIDConflictError
 	switch {
 	case errors.As(err, &conflict):
@@ -813,6 +846,9 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 			s.fail(w, r, err)
 			return
 		}
+	}
+	if no.ScheduleTag != "" {
+		w.Header().Set("Schedule-Tag", `"`+no.ScheduleTag+`"`)
 	}
 	if !created {
 		w.WriteHeader(http.StatusNoContent)

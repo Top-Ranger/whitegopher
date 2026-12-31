@@ -32,8 +32,8 @@ and create nothing — are refused; `CALDAV:calendar-timezone` is accepted only
 as an iCalendar object with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
 `MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
 component the server does not honor fails as a whole instead of being
-silently reinterpreted; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
-methods (the `DAV` header therefore advertises class 1 plus the
+silently reinterpreted; collection names may not contain spaces; no WebDAV locking or ACL
+methods and no collection `COPY`/`MOVE` (object `COPY`/`MOVE` is implemented; the `DAV` header therefore advertises class 1 plus the
 CalDAV/CardDAV, sharing, `sync-collection` and `quota` tokens, not `3` or
 `access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
 root; objects are limited by `limits.max_request_mib` (10 MiB by default).
