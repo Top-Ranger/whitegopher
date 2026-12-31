@@ -491,8 +491,8 @@ const (
 // schedule-response elements.
 var StatusText = map[string]string{
 	StatusSent: "Sent", StatusDelivered: "Delivered", StatusSuccess: "Success",
-	StatusInvalidUser: "Invalid Calendar User", StatusNoAuthority: "No authority", StatusUnavailable: "Service unavailable",
-	StatusNoScheduler: "No scheduling support for user",
+	StatusInvalidUser: "Calendar user address not recognized", StatusNoAuthority: "No authority", StatusUnavailable: "Service unavailable",
+	StatusNoScheduler: "Scheduling with this recipient is not allowed",
 }
 
 // Deliver sends an iTIP message and returns the request-status code.
@@ -518,7 +518,11 @@ func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 	}
 	if strings.HasPrefix(toAddr, "mailto:") {
 		if s.Mail == nil {
-			return StatusNoScheduler
+			// RFC 6638 3.2.9: 3.7 is "the server did not recognize the
+			// calendar user address as a valid calendar user"; 5.3 is
+			// reserved for policy rejections ("scheduling with that
+			// recipient is not allowed").
+			return StatusInvalidUser
 		}
 		if !s.mailAllowed(fromAddr) {
 			slog.Warn("iMIP delivery refused: sender over the hourly email limit", "from", fromAddr, "to", toAddr)

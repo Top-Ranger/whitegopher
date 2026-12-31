@@ -209,9 +209,11 @@ func TestReportStrictness(t *testing.T) {
 		return st, b
 	}
 	st, b = q(`<c:time-range start="20260302T000000Z" end="20260301T000000Z"/>`)
-	expect(t, st, 400, b)
+	expect(t, st, 403, b)
+	has(t, b, "valid-filter")
 	st, b = q(`<c:time-range start="not-a-date" end="20260302T000000Z"/>`)
-	expect(t, st, 400, b)
+	expect(t, st, 403, b)
+	has(t, b, "valid-filter")
 	// RFC 4791 7.5: an unsupported collation gets 403 supported-collation.
 	st, b = q(`<c:prop-filter name="SUMMARY"><c:text-match collation="bogus">x</c:text-match></c:prop-filter>`)
 	expect(t, st, 403, b)
@@ -237,14 +239,18 @@ func TestReportStrictness(t *testing.T) {
 	// Invalid CardDAV filter attributes (RFC 6352 10.4/10.5).
 	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop><a:filter test="sometimes"><a:prop-filter name="FN"><a:text-match match-type="fuzzy">x</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`, "Depth", "1")
 	expect(t, st, 400, b)
-	// RFC 4791 9.7.3: a param-filter must carry is-not-defined or
-	// text-match; 9.7.2: is-not-defined excludes everything else.
+	// RFC 4791 9.7.3: a param-filter with neither is-not-defined nor
+	// text-match is an existence test on the parameter (valid); one with
+	// both is invalid and fails the valid-filter precondition (403, per
+	// RFC 4791 7.8 with 1.3).
 	st, b = q(`<c:prop-filter name="ATTENDEE"><c:param-filter name="CN"/></c:prop-filter>`)
-	expect(t, st, 400, b)
+	expect(t, st, 207, b)
 	st, b = q(`<c:prop-filter name="ATTENDEE"><c:param-filter name="CN"><c:is-not-defined/><c:text-match>x</c:text-match></c:param-filter></c:prop-filter>`)
-	expect(t, st, 400, b)
+	expect(t, st, 403, b)
+	has(t, b, "valid-filter")
 	st, b = q(`<c:prop-filter name="ATTENDEE"><c:is-not-defined/><c:text-match>x</c:text-match></c:prop-filter>`)
-	expect(t, st, 400, b)
+	expect(t, st, 403, b)
+	has(t, b, "valid-filter")
 	// RFC 6352 10.4: a prop-filter is never empty and is-not-defined is
 	// exclusive; a param-filter carries one of the two.
 	abq := func(filter string) (int, string) {

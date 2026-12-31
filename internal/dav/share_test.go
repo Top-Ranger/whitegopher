@@ -75,7 +75,8 @@ func TestSharedCalendar(t *testing.T) {
 	st, body, _ = b.req("POST", "/dav/calendars/bob/main/", shareBody("set", "mailto:alice@example.com", "<CS:read/>"), "Content-Type", "application/xml")
 	expect(t, st, 403, body)
 	st, body, _ = b.req("MKCALENDAR", "/dav/calendars/bob/main/", "")
-	expect(t, st, 405, body)
+	expect(t, st, 403, body)
+	has(t, body, "resource-must-be-null")
 
 	// Upgrade to read-write: Bob's edits land in Alice's calendar and sync to her.
 	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", shareBody("set", "mailto:bob@example.com", "<CS:read-write/>"), "Content-Type", "application/xml")

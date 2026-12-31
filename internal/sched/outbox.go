@@ -125,9 +125,9 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 					res.Status = StatusSuccess
 					res.Data = RenderFreeBusy("REPLY", uid, sender, r, start, end, s.now(), busy, tent)
 				}
-			} else if strings.HasPrefix(r, "mailto:") {
-				res.Status = StatusNoScheduler
 			} else {
+				// Unknown recipient: RFC 6638 3.2.9 code 3.7 (address not
+				// recognized as a valid calendar user).
 				res.Status = StatusInvalidUser
 			}
 			out = append(out, res)

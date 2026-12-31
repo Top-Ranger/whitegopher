@@ -92,9 +92,11 @@ func TestValidTimezone(t *testing.T) {
 }
 
 func TestCalFilterValidation(t *testing.T) {
+	// RFC 4791 9.7.3: a param-filter with neither is-not-defined nor
+	// text-match is an existence test on the parameter.
 	bare := propFilter{Name: "ATTENDEE", ParamFilters: []paramFilter{{Name: "CN"}}}
-	if err := bare.validate(); err == nil {
-		t.Error("param-filter without is-not-defined or text-match accepted")
+	if err := bare.validate(); err != nil {
+		t.Errorf("param-filter existence test rejected: %v", err)
 	}
 	both := paramFilter{Name: "CN", TextMatch: &textMatch{}}
 	both.IsNotDefined = &struct{}{}

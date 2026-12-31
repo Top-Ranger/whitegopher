@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -83,7 +84,14 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		s.fail(w, r, err)
 		return
 	} else if taken {
-		http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		// RFC 4791 5.3.1 lists DAV:resource-must-be-null as a precondition
+		// of MKCALENDAR, and RFC 4791 1.3 maps failed preconditions to
+		// 403/409; plain MKCOL keeps RFC 4918 9.3.1's 405.
+		if r.Method == "MKCALENDAR" {
+			writeError(w, http.StatusForbidden, "<D:resource-must-be-null/>")
+		} else {
+			http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		}
 		return
 	}
 	pu, root, err := parsePropUpdate(r.Body)
@@ -132,14 +140,21 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				// Every requested component must be one this server can
 				// honor; anything else fails the whole property instead of
 				// being silently dropped (RFC 4791 5.2.3, 5.3.1).
+				// Non-standard (X-) components are honored per RFC 4791
+				// 5.3.3, which requires servers to support them.
 				var names []string
 				unknown := len(it.Children) == 0
 				for _, ch := range it.Children {
-					switch n := strings.ToUpper(ch.Name); n {
-					case "VEVENT", "VTODO", "VJOURNAL":
+					n := strings.ToUpper(ch.Name)
+					switch n {
+					case "VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY":
 						names = append(names, n)
 					default:
-						unknown = true
+						if strings.HasPrefix(n, "X-") {
+							names = append(names, n)
+						} else {
+							unknown = true
+						}
 					}
 				}
 				if unknown || len(names) == 0 {
@@ -162,7 +177,15 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		typed = true // body without resourcetype: default calendar
 	}
 	if !typed {
-		writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+		// RFC 4791 5.3.1 postcondition CALDAV:initialize-calendar-collection:
+		// the created collection's resourcetype MUST contain CALDAV:calendar;
+		// a request that would create one without it fails with 403/409 per
+		// RFC 4791 1.3. Plain MKCOL keeps DAV:valid-resourcetype.
+		if r.Method == "MKCALENDAR" {
+			writeError(w, http.StatusForbidden, "<C:initialize-calendar-collection/>")
+		} else {
+			writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+		}
 		return
 	}
 	if len(unsettable) > 0 {
@@ -185,7 +208,11 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		c.Components = ""
 	}
 	if _, err := s.Store.CreateCollection(c); errors.Is(err, store.ErrExists) {
-		http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		if r.Method == "MKCALENDAR" {
+			writeError(w, http.StatusForbidden, "<D:resource-must-be-null/>")
+		} else {
+			http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		}
 		return
 	} else if err != nil {
 		s.fail(w, r, err)
@@ -406,21 +433,32 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	var oldData []byte
 	var prev store.Object
-	if isCal {
-		if p, err := s.Store.GetObject(c.ID, t.uri); err == nil {
-			prev, oldData = p, p.Data
+	// The previous object is needed for scheduling classification and for
+	// the RFC 4791 5.3.2.1 / RFC 6352 6.3.2.1 no-uid-conflict precondition:
+	// an overwrite MUST NOT change the UID of the existing resource.
+	if existing, err := s.Store.GetObject(c.ID, t.uri); err == nil {
+		prev, oldData = existing, existing.Data
+		if existing.UID != "" && p.UID != "" && existing.UID != p.UID {
+			ns := "C"
+			if !isCal {
+				ns = "A"
+			}
+			href := s.collHref(areaOf(c.Kind), u.Username, c.Slug) + t.uri
+			writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
+			return
 		}
 	}
-	// Schedule-Tag (RFC 6638): kept unless this write is a scheduling-
-	// significant change to the organizer's copy (or the object is new to
-	// scheduling), cleared when the object stops being a scheduling object.
+	// Schedule-Tag (RFC 6638): RFC 6638 3.2.10 requires the tag to change
+	// whenever a scheduling object resource is changed directly via an HTTP
+	// request, so any direct write that alters the stored data advances it
+	// (automatic server-side updates do not come through this path).
 	cond.KeepScheduleTag = true
 	if isCal {
-		scheduling, significant := s.sched().Classify(actor, oldData, data)
+		scheduling, _ := s.sched().Classify(actor, oldData, data)
 		switch {
 		case !scheduling:
 			cond.KeepScheduleTag = false
-		case oldData == nil || prev.ScheduleTag == "" || significant:
+		case oldData == nil || prev.ScheduleTag == "" || !bytes.Equal(oldData, data):
 			tag, terr := sched.NewScheduleTag()
 			if terr != nil {
 				s.fail(w, r, terr)
@@ -820,12 +858,18 @@ func (s *Server) outboxPost(w http.ResponseWriter, r *http.Request, u store.User
 	results, err := s.sched().HandleOutbox(u, body, recipients)
 	switch {
 	case errors.Is(err, sched.ErrInvalidData):
+		// RFC 6638 5.2 reuses CALDAV:valid-calendar-data (RFC 4791), whose
+		// precondition failures are 403/409 per RFC 4791 1.3.
 		writeError(w, http.StatusForbidden, "<C:valid-calendar-data/>")
 		return
 	case errors.Is(err, sched.ErrInvalidMessage):
-		writeError(w, http.StatusForbidden, "<C:valid-scheduling-message/>")
+		// RFC 6638 5.1/5.2.1: valid-scheduling-message is used with
+		// 400 Bad Request ("The client has provided an invalid scheduling
+		// message").
+		writeError(w, http.StatusBadRequest, "<C:valid-scheduling-message/>")
 		return
 	case errors.Is(err, sched.ErrInvalidOrganizer):
+		// RFC 6638 5.2.2: valid-organizer is used with 403 Forbidden.
 		writeError(w, http.StatusForbidden, "<C:valid-organizer/>")
 		return
 	case err != nil:

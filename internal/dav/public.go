@@ -58,7 +58,7 @@ func (s *Server) servePublic(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	etag := `"` + index.ETag([]byte(c.Slug+"|"+c.DisplayName+"|"+syncToken(seq))) + `"`
+	etag := `"` + index.ETag([]byte(c.Slug+"|"+c.DisplayName+"|"+syncToken(c.ID, seq))) + `"`
 	h := w.Header()
 	h.Set("ETag", etag)
 	h.Set("Cache-Control", "no-cache")

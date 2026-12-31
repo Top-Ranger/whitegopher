@@ -16,10 +16,20 @@ import (
 // DAV:prop (RFC 4791 9.6): which components and properties to return, and
 // whether to expand or limit recurrences.
 type calDataSpec struct {
-	comp   *compSpec
-	expand *timeSpan
-	limit  *timeSpan
+	comp          *compSpec
+	expand        *timeSpan
+	limit         *timeSpan
+	limitFreeBusy *timeSpan
 }
+
+// Typed calendar-data spec errors: errBadCalDataSpan maps to the
+// valid-filter precondition in calendar-query (RFC 4791 7.8, 9.6.5-9.6.7),
+// while an element outside the calendar-data content model is a plain
+// bad request.
+var (
+	errBadCalDataSpan         = errors.New("calendar-data: bad expand/limit span")
+	errUnexpectedCalDataChild = errors.New("calendar-data: unexpected child element")
+)
 
 type compSpec struct {
 	name     string
@@ -48,10 +58,10 @@ type spanXML struct {
 
 // newCalData builds the spec from the children of a calendar-data element.
 // It returns nil when there is nothing to apply (the whole object is wanted).
-// Invalid expand/limit-recurrence-set attributes (RFC 4791 9.6.5/9.6.6: UTC
-// date-times, end after start) or a top-level comp other than VCALENDAR are
-// rejected.
-func newCalData(comp *compXML, expand, limit *spanXML) (*calDataSpec, error) {
+// Invalid expand/limit-recurrence-set/limit-freebusy-set attributes (RFC
+// 4791 9.6.5-9.6.7: both UTC date-times required, end after start) yield
+// errBadCalDataSpan; a top-level comp other than VCALENDAR is rejected.
+func newCalData(comp *compXML, expand, limit, limitFreeBusy *spanXML) (*calDataSpec, error) {
 	spec := &calDataSpec{}
 	var err error
 	if expand != nil {
@@ -64,13 +74,18 @@ func newCalData(comp *compXML, expand, limit *spanXML) (*calDataSpec, error) {
 			return nil, err
 		}
 	}
+	if limitFreeBusy != nil {
+		if spec.limitFreeBusy, err = limitFreeBusy.span(); err != nil {
+			return nil, err
+		}
+	}
 	if comp != nil {
 		if !strings.EqualFold(comp.Name, ical.CompCalendar) {
 			return nil, errors.New("calendar-data: top-level comp must be VCALENDAR")
 		}
 		spec.comp = comp.spec()
 	}
-	if spec.comp == nil && spec.expand == nil && spec.limit == nil {
+	if spec.comp == nil && spec.expand == nil && spec.limit == nil && spec.limitFreeBusy == nil {
 		return nil, nil
 	}
 	return spec, nil
@@ -91,10 +106,10 @@ func (x *spanXML) span() (*timeSpan, error) {
 	start, err1 := time.Parse("20060102T150405Z", x.Start)
 	end, err2 := time.Parse("20060102T150405Z", x.End)
 	if err1 != nil || err2 != nil {
-		return nil, errors.New("expand/limit-recurrence-set need UTC date-times")
+		return nil, errBadCalDataSpan
 	}
 	if !end.After(start) {
-		return nil, errors.New("expand/limit-recurrence-set: end must be after start")
+		return nil, errBadCalDataSpan
 	}
 	return &timeSpan{start, end}, nil
 }
@@ -117,6 +132,9 @@ func (spec *calDataSpec) render(data []byte) []byte {
 		}
 	case spec.limit != nil:
 		limitRecurrences(cal, *spec.limit)
+	}
+	if spec.limitFreeBusy != nil {
+		limitFreeBusySet(cal, *spec.limitFreeBusy)
 	}
 	if spec.comp != nil {
 		if spec.comp.name != ical.CompCalendar {
@@ -148,6 +166,33 @@ func (s *compSpec) filter(c *ical.Component) *ical.Component {
 		}
 	}
 	return out
+}
+
+// limitFreeBusySet keeps only the FREEBUSY periods overlapping the span
+// (RFC 4791 9.6.7): comma-separated period lists are split, tested
+// individually and re-joined; properties left without periods are removed.
+func limitFreeBusySet(cal *ical.Calendar, sp timeSpan) {
+	for _, c := range cal.Children {
+		if c.Name != ical.CompFreeBusy {
+			continue
+		}
+		props := c.Props.Values(ical.PropFreeBusy)
+		c.Props.Del(ical.PropFreeBusy)
+		for _, p := range props {
+			var kept []string
+			for _, period := range strings.Split(p.Value, ",") {
+				period = strings.TrimSpace(period)
+				if s, e, ok := index.ParsePeriod(period); ok && overlapsSpan(s, e, sp.start, sp.end) {
+					kept = append(kept, period)
+				}
+			}
+			if len(kept) > 0 {
+				np := p
+				np.Value = strings.Join(kept, ",")
+				c.Props[ical.PropFreeBusy] = append(c.Props[ical.PropFreeBusy], np)
+			}
+		}
+	}
 }
 
 // limitRecurrences keeps the master of each series but only the overrides

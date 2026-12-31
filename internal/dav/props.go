@@ -36,7 +36,13 @@ func areaOf(kind string) string {
 	return "addressbooks"
 }
 
-func syncToken(seq int64) string { return fmt.Sprintf("urn:whitegopher:sync:%d", seq) }
+// syncToken returns the sync token for a collection at a change sequence.
+// The collection id is part of the token so a token issued for one
+// collection is never valid for another (RFC 6578 3.4: the token must have
+// been returned for the collection targeted by the request).
+func syncToken(collectionID, seq int64) string {
+	return fmt.Sprintf("urn:whitegopher:sync:%d:%d", collectionID, seq)
+}
 
 const (
 	privAll = "<D:privilege><D:read/></D:privilege><D:privilege><D:write/></D:privilege>" +
@@ -152,8 +158,8 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 		dav("owner"):                      hrefXML(s.principalHref(owner)),
 		dav("current-user-principal"):     hrefXML(s.principalHref(u.Username)),
 		dav("current-user-privilege-set"): privFor(c),
-		dav("sync-token"):                 syncToken(seq),
-		cs("getctag"):                     syncToken(seq),
+		dav("sync-token"):                 syncToken(c.ID, seq),
+		cs("getctag"):                     syncToken(c.ID, seq),
 	}
 	if c.Special == store.SpecialInbox {
 		p[dav("resourcetype")] = "<D:collection/><C:schedule-inbox/>"

@@ -62,9 +62,9 @@ func (pf propFilter) validate() error {
 		if pr.Name == "" {
 			return errInvalidFilter
 		}
-		// RFC 4791 9.7.3: a param-filter contains either is-not-defined
-		// or a text-match, never neither nor both.
-		if (pr.IsNotDefined == nil) == (pr.TextMatch == nil) {
+		// RFC 4791 9.7.3: a param-filter is is-not-defined, a text-match,
+		// or neither (an existence test on the parameter); never both.
+		if pr.IsNotDefined != nil && pr.TextMatch != nil {
 			return errInvalidFilter
 		}
 		if pr.TextMatch != nil {
@@ -270,6 +270,18 @@ func overlapsSpan(s, e, rs, re time.Time) bool {
 // overrides are evaluated as separate components, so an instance moved by an
 // override can still match at its original time (a rare false positive).
 func overlaps(c *ical.Component, rs, re time.Time) bool {
+	if c.Name == ical.CompFreeBusy {
+		// RFC 4791 9.9: for VFREEBUSY the time-range test applies to
+		// the FREEBUSY periods, not to DTSTART/DTEND.
+		for _, p := range c.Props.Values(ical.PropFreeBusy) {
+			for _, period := range strings.Split(p.Value, ",") {
+				if s, e, ok := index.ParsePeriod(strings.TrimSpace(period)); ok && overlapsSpan(s, e, rs, re) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	s, e, ok := index.Span(c)
 	if !ok {
 		return true // can't tell; err on the side of inclusion

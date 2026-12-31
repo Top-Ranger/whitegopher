@@ -130,12 +130,14 @@ func TestCalendarDurationValidation(t *testing.T) {
 }
 
 func TestOrphanRecurrenceID(t *testing.T) {
-	// An override (RECURRENCE-ID) without a master component is invalid
-	// (RFC 5545 3.8.4.4).
+	// RFC 4791 4.2: "It is possible for a calendar object resource to just
+	// contain components that represent "overridden" instances ... without
+	// also including the "master" recurring component", so an override
+	// (RECURRENCE-ID) without a master is accepted.
 	orphan := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:o\r\nDTSTAMP:20260101T000000Z\r\n" +
 		"RECURRENCE-ID:20260301T100000Z\r\nDTSTART:20260301T100000Z\r\nDTEND:20260301T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
-	if _, bad := Calendar(orphan, []string{"VEVENT"}); bad != "<C:valid-calendar-object-resource/>" {
-		t.Fatalf("orphan override: got %q", bad)
+	if _, bad := Calendar(orphan, []string{"VEVENT"}); bad != "" {
+		t.Fatalf("orphan override: got %q, want accepted", bad)
 	}
 	// With a master present, the override is accepted.
 	master := string(ev("RRULE:FREQ=DAILY;COUNT=2\r\n"))
@@ -160,5 +162,126 @@ func TestCardContentLineGrammar(t *testing.T) {
 	badParam := strings.Replace(base, "FN:Bob\r\n", `TEL;TYPE="unclosed:123\r\nEND:VCARD`, 1)
 	if _, bad := Card([]byte(badParam)); bad != "<A:valid-address-data/>" {
 		t.Fatalf("unclosed quote: got %q", bad)
+	}
+}
+
+func TestCalendarRFC5545CardinalityAndStructure(t *testing.T) {
+	base := string(ev(""))
+	replace := func(old, new string) []byte {
+		return []byte(strings.Replace(base, old, new, 1))
+	}
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		// RFC 5545 3.7.1/3.7.2: PRODID and VERSION MUST NOT occur twice.
+		{"duplicate prodid", replace("PRODID:-//t//EN\r\n", "PRODID:-//t//EN\r\nPRODID:-//t2//EN\r\n"), "<C:valid-calendar-data/>"},
+		{"duplicate version", replace("VERSION:2.0\r\n", "VERSION:2.0\r\nVERSION:2.0\r\n"), "<C:valid-calendar-data/>"},
+		// RFC 5545 3.8.4.7/3.8.7.2: UID and DTSTAMP occur at most once.
+		{"duplicate uid", replace("UID:u\r\n", "UID:u\r\nUID:u2\r\n"), "<C:valid-calendar-data/>"},
+		{"duplicate dtstamp", replace("DTSTAMP:20260101T000000Z\r\n", "DTSTAMP:20260101T000000Z\r\nDTSTAMP:20260101T000000Z\r\n"), "<C:valid-calendar-data/>"},
+		// RFC 5545 3.8.2.2/3.8.2.5: DTEND and DURATION are mutually exclusive.
+		{"dtend with duration", replace("DTEND:20260301T110000Z\r\n", "DTEND:20260301T110000Z\r\nDURATION:PT1H\r\n"), "<C:valid-calendar-data/>"},
+		// RFC 4791 9.9: DTEND MUST be later than DTSTART.
+		{"dtend equal dtstart", replace("DTEND:20260301T110000Z", "DTEND:20260301T100000Z"), "<C:valid-calendar-data/>"},
+		{"dtend before dtstart", replace("DTEND:20260301T110000Z", "DTEND:20260301T090000Z"), "<C:valid-calendar-data/>"},
+		// RFC 5545 3.6.6: VALARM only inside VEVENT/VTODO, with one ACTION
+		// and one TRIGGER.
+		{"valarm at root", []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n" + strings.TrimPrefix(base, "BEGIN:VCALENDAR\r\n")), "<C:valid-calendar-data/>"},
+		{"valarm nested", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VALARM\r\nEND:VEVENT"), "<C:valid-calendar-data/>"},
+		{"valarm missing action", replace("END:VEVENT", "BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT"), "<C:valid-calendar-data/>"},
+		{"valarm missing trigger", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT"), "<C:valid-calendar-data/>"},
+		{"valarm ok", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT"), ""},
+		// RFC 4791 5.3.3: non-standard (X-) components must be accepted.
+		{"x-component ok", replace("END:VEVENT", "END:VEVENT\r\nBEGIN:X-WR-CALNAME\r\nEND:X-WR-CALNAME"), ""},
+		{"x-property ok", replace("DTEND:20260301T110000Z\r\n", "DTEND:20260301T110000Z\r\nX-CUSTOM-PROP;X-PARAM=1:value\r\n"), ""},
+	}
+	for _, c := range cases {
+		_, bad := Calendar(c.data, []string{"VEVENT"})
+		if bad != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, bad, c.want)
+		}
+	}
+}
+
+func TestCalendarTimezoneValidation(t *testing.T) {
+	base := string(ev(""))
+	zone := "BEGIN:VTIMEZONE\r\nTZID:Test/Zone\r\nBEGIN:STANDARD\r\nDTSTART:20260101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+	withZone := func(tzid string) []byte {
+		return []byte(strings.Replace(base, "BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1) )
+	}
+	_ = withZone
+	// Bare TZID without any VTIMEZONE stays accepted (interop, features.md).
+	bare := strings.Replace(base, "DTSTART:20260301T100000Z", "DTSTART;TZID=Europe/Berlin:20260301T100000", 1)
+	bare = strings.Replace(bare, "DTEND:20260301T110000Z", "DTEND;TZID=Europe/Berlin:20260301T110000", 1)
+	if _, bad := Calendar([]byte(bare), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("bare tzid: got %q", bad)
+	}
+	// An object that defines VTIMEZONEs but uses an undefined TZID is
+	// internally inconsistent (RFC 5545 3.2.19).
+	mismatched := strings.Replace(base, "BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1)
+	mismatched = strings.Replace(mismatched, "DTSTART:20260301T100000Z", "DTSTART;TZID=Other/Zone:20260301T100000", 1)
+	if _, bad := Calendar([]byte(mismatched), []string{"VEVENT"}); bad != "<C:valid-calendar-object-resource/>" {
+		t.Fatalf("mismatched tzid: got %q", bad)
+	}
+	// Matching TZID is accepted.
+	matching := strings.Replace(base, "BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1)
+	matching = strings.Replace(matching, "DTSTART:20260301T100000Z", "DTSTART;TZID=Test/Zone:20260301T100000", 1)
+	matching = strings.Replace(matching, "DTEND:20260301T110000Z", "DTEND;TZID=Test/Zone:20260301T110000", 1)
+	if _, bad := Calendar([]byte(matching), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("matching tzid: got %q", bad)
+	}
+	// Duplicate VTIMEZONE TZID is invalid (RFC 5545 3.6.5).
+	dup := strings.Replace(base, "BEGIN:VEVENT", zone+zone+"BEGIN:VEVENT", 1)
+	if _, bad := Calendar([]byte(dup), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Fatalf("duplicate vtimezone: got %q", bad)
+	}
+	// Observance without TZOFFSETTO is malformed.
+	malformed := strings.Replace(zone, "TZOFFSETTO:+0100\r\n", "", 1)
+	bad2 := strings.Replace(base, "BEGIN:VEVENT", malformed+"BEGIN:VEVENT", 1)
+	if _, bad := Calendar([]byte(bad2), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Fatalf("malformed vtimezone: got %q", bad)
+	}
+	// Solidus-prefixed globally registered TZID needs no local definition.
+	global := strings.Replace(base, "DTSTART:20260301T100000Z", "DTSTART;TZID=/freeassociation.sourceforge.net/Tzfile/America/New_York:20260301T100000", 1)
+	global = strings.Replace(base, "BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1)
+	global = strings.Replace(global, "DTSTART:20260301T100000Z", "DTSTART;TZID=/freeassociation.sourceforge.net/Tzfile/America/New_York:20260301T100000", 1)
+	if _, bad := Calendar([]byte(global), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("global tzid: got %q", bad)
+	}
+}
+
+func TestSplitUTF8FoldAccepted(t *testing.T) {
+	// RFC 5545 3.1: implementations must unfold so a multi-octet sequence
+	// split by a fold is restored; such input is valid.
+	base := string(ev(""))
+	// "é" is 0xC3 0xA9; split it across a fold inside SUMMARY.
+	split := strings.Replace(base, "DTEND:20260301T110000Z\r\n", "SUMMARY:caf\xc3\r\n \xa9 au lait\r\nDTEND:20260301T110000Z\r\n", 1)
+	if _, bad := Calendar([]byte(split), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("split utf-8 fold: got %q", bad)
+	}
+	// The same split in a vCard is valid too (RFC 6350 3.2/3.3).
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:caf\xc3\r\n \xa9\r\nEND:VCARD\r\n"
+	if _, bad := Card([]byte(card)); bad != "" {
+		t.Fatalf("split utf-8 card: got %q", bad)
+	}
+	// Genuinely invalid UTF-8 is still rejected.
+	bad := strings.Replace(base, "UID:u", "UID:caf\xe9", 1)
+	if _, bad := Calendar([]byte(bad), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Fatalf("invalid utf-8: got %q", bad)
+	}
+}
+
+func TestCardGroupSyntax(t *testing.T) {
+	// RFC 6350 3.3 / RFC 2426 2.2: content lines may carry a group prefix.
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Bob\r\nN:Bob;;;\r\nX-ABC.TEL;TYPE=WORK:+999\r\nitem1.EMAIL;TYPE=HOME:bob@example.com\r\nEND:VCARD\r\n"
+	if _, bad := Card([]byte(card)); bad != "" {
+		t.Fatalf("grouped card: got %q", bad)
+	}
+	// A dot without a name on either side is still invalid.
+	bad := strings.Replace(card, "X-ABC.TEL", "X-ABC.", 1)
+	if _, bad := Card([]byte(bad)); bad != "<A:valid-address-data/>" {
+		t.Fatalf("bad group: got %q", bad)
 	}
 }
