@@ -101,7 +101,7 @@ func checkSecurityHeaders(t *testing.T, resp *http.Response) {
 		"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 		"X-Content-Type-Options":  "nosniff",
 		"Referrer-Policy":         "same-origin",
-		"Cache-Control":           "no-store",
+		"Cache-Control":           "no-cache, no-store",
 	} {
 		if got := resp.Header.Get(key); got != want {
 			method := ""
@@ -264,11 +264,11 @@ func TestUnknownMethod405(t *testing.T) {
 func TestMkCalendarResourcetype(t *testing.T) {
 	c := &client{t, newServer(t).URL}
 	// RFC 4791 5.3.1: MKCALENDAR with a body resourcetype lacking
-	// CALDAV:calendar is rejected with 403 valid-resourcetype.
+	// CALDAV:calendar is rejected with 403 initialize-calendar-collection.
 	st, b, _ := c.req("MKCALENDAR", "/dav/calendars/alice/bad/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop>
 		<d:resourcetype><d:collection/></d:resourcetype></d:prop></d:set></c:mkcalendar>`)
 	expect(t, st, 403, b)
-	has(t, b, "valid-resourcetype")
+	has(t, b, "initialize-calendar-collection")
 	// The collection must not have been created.
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/bad/", "", "Depth", "0")
 	expect(t, st, 404, b)

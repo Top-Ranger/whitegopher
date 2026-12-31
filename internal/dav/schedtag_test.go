@@ -66,13 +66,15 @@ func TestScheduleTagAndSignificantChanges(t *testing.T) {
 	expect(t, st, 207, body)
 	has(t, body, "schedule-tag>"+tag1)
 
-	// A title change is not significant: same tag, Bob's copy still updated,
-	// but nobody is emailed again.
+	// A title change is not significant for delivery: Bob's copy is still
+	// updated, but nobody is emailed again. The tag still moves: RFC 6638
+	// 3.2.10 requires it to change on any direct modification.
 	retitled := invite("meet", "Planning v2", "0", "", bobAtt, carolAtt)
 	st, body, h = a.req("PUT", path, retitled)
 	expect(t, st, 204, body)
-	if tagOf(h) != tag1 {
-		t.Fatalf("tag changed on an insignificant edit: %q -> %q", tag1, tagOf(h))
+	tag1b := tagOf(h)
+	if tag1b == "" || tag1b == tag1 {
+		t.Fatalf("tag not renewed on a direct edit: %q -> %q", tag1, tag1b)
 	}
 	if mail.count() != 1 {
 		t.Fatalf("insignificant edit was emailed: %d messages", mail.count())
@@ -86,8 +88,8 @@ func TestScheduleTagAndSignificantChanges(t *testing.T) {
 	st, body, h = a.req("PUT", path, moved)
 	expect(t, st, 204, body)
 	tag2 := tagOf(h)
-	if tag2 == "" || tag2 == tag1 {
-		t.Fatalf("tag not renewed on a significant edit: %q -> %q", tag1, tag2)
+	if tag2 == "" || tag2 == tag1b {
+		t.Fatalf("tag not renewed on a significant edit: %q -> %q", tag1b, tag2)
 	}
 	if mail.count() != 2 {
 		t.Fatalf("significant edit not emailed: %d messages", mail.count())

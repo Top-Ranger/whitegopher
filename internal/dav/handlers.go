@@ -1,9 +1,11 @@
 package dav
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -83,7 +85,14 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		s.fail(w, r, err)
 		return
 	} else if taken {
-		http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		// RFC 4791 5.3.1 lists DAV:resource-must-be-null as a precondition
+		// of MKCALENDAR, and RFC 4791 1.3 maps failed preconditions to
+		// 403/409; plain MKCOL keeps RFC 4918 9.3.1's 405.
+		if r.Method == "MKCALENDAR" {
+			writeError(w, http.StatusForbidden, "<D:resource-must-be-null/>")
+		} else {
+			http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		}
 		return
 	}
 	pu, root, err := parsePropUpdate(r.Body)
@@ -114,7 +123,11 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 	// (RFC 4791 5.3.1, RFC 4918 9.3).
 	typed := r.Method == "MKCALENDAR" && root == (xml.Name{})
 	sawResourcetype := false
-	var unsettable []xml.Name
+	type unsettableProp struct {
+		name   xml.Name
+		errXML string
+	}
+	var unsettable []unsettableProp
 	for _, set := range pu.Set {
 		for _, it := range set.Prop.Items {
 			switch it.XMLName {
@@ -126,24 +139,31 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				}
 			case cal("supported-calendar-component-set"):
 				if kind != store.KindCalendar {
-					unsettable = append(unsettable, it.XMLName)
+					unsettable = append(unsettable, unsettableProp{name: it.XMLName})
 					continue
 				}
 				// Every requested component must be one this server can
 				// honor; anything else fails the whole property instead of
 				// being silently dropped (RFC 4791 5.2.3, 5.3.1).
+				// Non-standard (X-) components are honored per RFC 4791
+				// 5.3.3, which requires servers to support them.
 				var names []string
 				unknown := len(it.Children) == 0
 				for _, ch := range it.Children {
-					switch n := strings.ToUpper(ch.Name); n {
-					case "VEVENT", "VTODO", "VJOURNAL":
+					n := strings.ToUpper(ch.Name)
+					switch n {
+					case "VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY":
 						names = append(names, n)
 					default:
-						unknown = true
+						if strings.HasPrefix(n, "X-") {
+							names = append(names, n)
+						} else {
+							unknown = true
+						}
 					}
 				}
 				if unknown || len(names) == 0 {
-					unsettable = append(unsettable, it.XMLName)
+					unsettable = append(unsettable, unsettableProp{name: it.XMLName})
 					continue
 				}
 				c.Components = strings.Join(names, ",")
@@ -153,7 +173,13 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				// VTIMEZONE, RFC 4791 5.2.2) fail with 403 in a 207,
 				// and nothing is created.
 				if known, ok := applyProp(&c, it, false); !known || !ok {
-					unsettable = append(unsettable, it.XMLName)
+					up := unsettableProp{name: it.XMLName}
+					if known && !ok && it.XMLName == cal("calendar-timezone") {
+						// RFC 4791 5.3.2.1: an invalid calendar-timezone
+						// value fails the valid-calendar-data precondition.
+						up.errXML = "<C:valid-calendar-data/>"
+					}
+					unsettable = append(unsettable, up)
 				}
 			}
 		}
@@ -162,20 +188,51 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		typed = true // body without resourcetype: default calendar
 	}
 	if !typed {
-		writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+		// RFC 4791 5.3.1 postcondition CALDAV:initialize-calendar-collection:
+		// the created collection's resourcetype MUST contain CALDAV:calendar;
+		// a request that would create one without it fails with 403/409 per
+		// RFC 4791 1.3. Plain MKCOL keeps DAV:valid-resourcetype.
+		if r.Method == "MKCALENDAR" {
+			writeError(w, http.StatusForbidden, "<C:initialize-calendar-collection/>")
+		} else {
+			writeError(w, http.StatusForbidden, "<D:valid-resourcetype/>")
+		}
 		return
 	}
 	if len(unsettable) > 0 {
 		// RFC 4918 9.3: properties that cannot be set fail with 403 in a 207,
-		// and nothing is created.
+		// and nothing is created. Properties rejected by a precondition
+		// (RFC 4791 5.3.2.1 valid-calendar-data) carry the precondition
+		// element in their own propstat.
+		type group struct {
+			errXML string
+			names  []xml.Name
+		}
+		var groups []group
+		byErr := map[string]int{}
+		for _, up := range unsettable {
+			if i, seen := byErr[up.errXML]; seen {
+				groups[i].names = append(groups[i].names, up.name)
+			} else {
+				byErr[up.errXML] = len(groups)
+				groups = append(groups, group{errXML: up.errXML, names: []xml.Name{up.name}})
+			}
+		}
 		var b strings.Builder
 		b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n<D:multistatus" + nsDecl + "><D:response>")
 		b.WriteString(hrefXML(s.collHref(areaOf(kind), u.Username, t.slug)))
-		b.WriteString("<D:propstat><D:prop>")
-		for _, n := range unsettable {
-			b.WriteString("<" + qname(n) + "/>")
+		for _, g := range groups {
+			b.WriteString("<D:propstat><D:prop>")
+			for _, n := range g.names {
+				b.WriteString("<" + qname(n) + "/>")
+			}
+			b.WriteString("</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status>")
+			if g.errXML != "" {
+				b.WriteString("<D:error>" + g.errXML + "</D:error>")
+			}
+			b.WriteString("</D:propstat>")
 		}
-		b.WriteString(`</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response></D:multistatus>`)
+		b.WriteString("</D:response></D:multistatus>")
 		w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 		w.WriteHeader(http.StatusMultiStatus)
 		io.WriteString(w, b.String())
@@ -185,7 +242,11 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 		c.Components = ""
 	}
 	if _, err := s.Store.CreateCollection(c); errors.Is(err, store.ErrExists) {
-		http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		if r.Method == "MKCALENDAR" {
+			writeError(w, http.StatusForbidden, "<D:resource-must-be-null/>")
+		} else {
+			http.Error(w, "already exists", http.StatusMethodNotAllowed)
+		}
 		return
 	} else if err != nil {
 		s.fail(w, r, err)
@@ -211,6 +272,7 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	type change struct {
 		name   xml.Name
 		status int
+		errXML string
 	}
 	var changes []change
 	updated, failed := c, false
@@ -218,21 +280,39 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	apply := func(items []propItem, remove bool) {
 		for _, it := range items {
 			known, ok := applyProp(&updated, it, remove)
+			errXML := ""
+			st := http.StatusOK
 			if c.Special == store.SpecialInbox && it.XMLName == cal("schedule-default-calendar-URL") {
-				known, ok = s.inboxDefault(u, it, remove, &newDefault)
+				// RFC 6638 9.2: an href that does not reference a valid
+				// calendar collection fails valid-schedule-default-calendar-URL
+				// with 403.
+				var derr string
+				known, ok, derr = s.inboxDefault(u, it, remove, &newDefault)
+				if derr != "" {
+					errXML = derr
+					st = http.StatusForbidden
+				}
 			} else if c.Special != "" {
 				known = false // nothing else on the inbox is settable
 			} else if c.Access != "" && !shareeSettable(it) {
 				known = false // sharees may only change their own presentation
 			}
-			st := http.StatusOK
-			if !known {
-				st = http.StatusForbidden
-			} else if !ok {
-				st = http.StatusConflict
+			if errXML == "" {
+				if !known {
+					st = http.StatusForbidden
+				} else if !ok {
+					st = http.StatusConflict
+					if it.XMLName == cal("calendar-timezone") && !remove {
+						// RFC 4791 5.3.2.1: a calendar-timezone value
+						// that is not a valid iCalendar object with a
+						// single valid VTIMEZONE fails the
+						// valid-calendar-data precondition.
+						errXML = "<C:valid-calendar-data/>"
+					}
+				}
 			}
 			failed = failed || st != http.StatusOK
-			changes = append(changes, change{it.XMLName, st})
+			changes = append(changes, change{it.XMLName, st, errXML})
 		}
 	}
 	for _, x := range pu.Set {
@@ -263,28 +343,64 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 		}
 	}
 
-	byStatus := map[int][]xml.Name{}
-	var order []int
+	type group struct {
+		status int
+		errXML string
+	}
+	byStatus := map[group][]xml.Name{}
+	var order []group
 	for _, ch := range changes {
-		if _, seen := byStatus[ch.status]; !seen {
-			order = append(order, ch.status)
+		g := group{ch.status, ch.errXML}
+		if _, seen := byStatus[g]; !seen {
+			order = append(order, g)
 		}
-		byStatus[ch.status] = append(byStatus[ch.status], ch.name)
+		byStatus[g] = append(byStatus[g], ch.name)
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n<D:multistatus" + nsDecl + "><D:response>")
 	b.WriteString(hrefXML(s.collHref(areaOf(c.Kind), u.Username, c.Slug)))
-	for _, st := range order {
+	for _, g := range order {
 		b.WriteString("<D:propstat><D:prop>")
-		for _, n := range byStatus[st] {
+		for _, n := range byStatus[g] {
 			b.WriteString("<" + qname(n) + "/>")
 		}
-		b.WriteString("</D:prop><D:status>HTTP/1.1 " + strconv.Itoa(st) + " " + http.StatusText(st) + "</D:status></D:propstat>")
+		b.WriteString("</D:prop><D:status>HTTP/1.1 " + strconv.Itoa(g.status) + " " + http.StatusText(g.status) + "</D:status>")
+		if g.errXML != "" {
+			b.WriteString("<D:error>" + g.errXML + "</D:error>")
+		}
+		b.WriteString("</D:propstat>")
 	}
 	b.WriteString("</D:response></D:multistatus>")
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 	w.WriteHeader(http.StatusMultiStatus)
 	io.WriteString(w, b.String())
+}
+
+// acceptsVCardVersion reports whether an Accept header permits serving a
+// card of the given stored version. An absent header, a text/vcard range
+// without a version parameter, or a range naming the stored version all
+// permit it; a header that constrains text/vcard to other versions only
+// does not, because the server cannot convert between vCard versions.
+func acceptsVCardVersion(accept, stored string) bool {
+	if accept == "" {
+		return true
+	}
+	constrained := false
+	for _, part := range strings.Split(accept, ",") {
+		mt, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+		if err != nil {
+			continue
+		}
+		if !strings.EqualFold(mt, "text/vcard") && !strings.EqualFold(mt, "text/x-vcard") {
+			continue
+		}
+		v := params["version"]
+		if v == "" || v == stored {
+			return true
+		}
+		constrained = true
+	}
+	return !constrained
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request, u store.User, t target) {
@@ -303,6 +419,14 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if c.Kind == store.KindAddressBook && c.Special == "" &&
+		!acceptsVCardVersion(r.Header.Get("Accept"), cardVersion(o.Data)) {
+		// RFC 6352 5.1: the requested version cannot be converted from
+		// the stored one, so the GET fails with the
+		// supported-address-data-conversion precondition.
+		writeError(w, http.StatusForbidden, "<A:supported-address-data-conversion/>")
 		return
 	}
 	h := w.Header()
@@ -354,7 +478,14 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	// The Content-Type is required: without it the media type is unknown, so
 	// the supported-calendar-data / supported-address-data precondition cannot
 	// be verified. text/x-vcard is accepted as a legacy alias for vCard.
-	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
+	// The version parameter is part of the media type (RFC 4791 5.3.2.1,
+	// RFC 6352 6.3.2.1): an unsupported version violates supported-calendar-data
+	// / supported-address-data, not valid-calendar-data.
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	ct := strings.ToLower(strings.TrimSpace(mediaType))
+	if err != nil {
+		ct = ""
+	}
 	okType := (isCal && ct == "text/calendar") || (!isCal && (ct == "text/vcard" || ct == "text/x-vcard"))
 	if !okType {
 		if isCal {
@@ -362,6 +493,30 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		} else {
 			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
 		}
+		return
+	}
+	if v := params["version"]; v != "" {
+		supported := v == "2.0"
+		if !isCal {
+			supported = v == "3.0" || v == "4.0" || v == "2.1"
+		}
+		if !supported {
+			if isCal {
+				writeError(w, http.StatusForbidden, "<C:supported-calendar-data/>")
+			} else {
+				writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+			}
+			return
+		}
+	}
+	// RFC 5545 3.1.4/6: iCalendar streams are UTF-8 and applications
+	// MUST accept UTF-8 or US-ASCII; any other declared charset is
+	// deprecated. Objects are stored and returned verbatim as
+	// charset=utf-8, so a body declared in another charset cannot be
+	// honored: the media type is unsupported for this method
+	// (RFC 9110 15.5.16). The same holds for vCard.
+	if ch := params["charset"]; ch != "" && !strings.EqualFold(ch, "utf-8") && !strings.EqualFold(ch, "us-ascii") {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
 	data, err := io.ReadAll(r.Body)
@@ -406,21 +561,32 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	var oldData []byte
 	var prev store.Object
-	if isCal {
-		if p, err := s.Store.GetObject(c.ID, t.uri); err == nil {
-			prev, oldData = p, p.Data
+	// The previous object is needed for scheduling classification and for
+	// the RFC 4791 5.3.2.1 / RFC 6352 6.3.2.1 no-uid-conflict precondition:
+	// an overwrite MUST NOT change the UID of the existing resource.
+	if existing, err := s.Store.GetObject(c.ID, t.uri); err == nil {
+		prev, oldData = existing, existing.Data
+		if existing.UID != "" && p.UID != "" && existing.UID != p.UID {
+			ns := "C"
+			if !isCal {
+				ns = "A"
+			}
+			href := s.collHref(areaOf(c.Kind), u.Username, c.Slug) + t.uri
+			writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
+			return
 		}
 	}
-	// Schedule-Tag (RFC 6638): kept unless this write is a scheduling-
-	// significant change to the organizer's copy (or the object is new to
-	// scheduling), cleared when the object stops being a scheduling object.
+	// Schedule-Tag (RFC 6638): RFC 6638 3.2.10 requires the tag to change
+	// whenever a scheduling object resource is changed directly via an HTTP
+	// request, so any direct write that alters the stored data advances it
+	// (automatic server-side updates do not come through this path).
 	cond.KeepScheduleTag = true
 	if isCal {
-		scheduling, significant := s.sched().Classify(actor, oldData, data)
+		scheduling, _ := s.sched().Classify(actor, oldData, data)
 		switch {
 		case !scheduling:
 			cond.KeepScheduleTag = false
-		case oldData == nil || prev.ScheduleTag == "" || significant:
+		case oldData == nil || prev.ScheduleTag == "" || !bytes.Equal(oldData, data):
 			tag, terr := sched.NewScheduleTag()
 			if terr != nil {
 				s.fail(w, r, terr)
@@ -561,6 +727,12 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		// RFC 6638 9.2: deleting the calendar collection referenced by the
+		// user's schedule-default-calendar-URL fails default-calendar-needed.
+		if c.Kind == store.KindCalendar && u.DefaultCalendar == c.Slug {
+			writeError(w, http.StatusForbidden, "<C:default-calendar-needed/>")
+			return
+		}
 		if err := s.Store.DeleteCollection(c.ID); err != nil {
 			s.fail(w, r, err)
 			return
@@ -636,6 +808,12 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		s.fail(w, r, err)
 		return
 	}
+	// RFC 6638 3.2.10: If-Schedule-Tag-Match is a precondition on COPY and
+	// MOVE too, not only on PUT and DELETE.
+	if h := r.Header.Get("If-Schedule-Tag-Match"); h != "" && !etagMatcher(h)(obj.ScheduleTag) {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
 
 	// Destination (RFC 4918 10.3): an absolute URI on this origin or an
 	// absolute path; anything else is a bad request.
@@ -688,7 +866,7 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	if ov := strings.TrimSpace(r.Header.Get("Overwrite")); ov != "" {
 		overwrite = strings.EqualFold(ov, "T")
 	}
-	_, dstErr := s.Store.GetObject(dc.ID, dt.uri)
+	dstObj, dstErr := s.Store.GetObject(dc.ID, dt.uri)
 	dstExists := dstErr == nil
 	if dstErr != nil && !errors.Is(dstErr, store.ErrNotFound) {
 		s.fail(w, r, dstErr)
@@ -715,12 +893,39 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		writeError(w, http.StatusForbidden, bad)
 		return
 	}
+	if dstExists && dstObj.UID != "" && p.UID != "" && dstObj.UID != p.UID {
+		// RFC 4791 5.3.2.1: overwriting an existing calendar object resource
+		// with one that has a different UID fails no-uid-conflict.
+		ns := "C"
+		if dc.Kind != store.KindCalendar {
+			ns = "A"
+		}
+		href := s.collHref(areaOf(dc.Kind), u.Username, dc.Slug) + dt.uri
+		writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
+		return
+	}
 
 	no := store.Object{
 		CollectionID: dc.ID, URI: dt.uri, UID: p.UID, ETag: index.ETag(obj.Data), Data: obj.Data,
 		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
 	}
-	created, err := s.Store.PutObject(no, store.PutCond{})
+	if obj.ScheduleTag != "" {
+		// RFC 6638 3.2.10: copying or moving a scheduling object resource
+		// creates a new scheduling object resource, which gets its own tag.
+		tag, terr := sched.NewScheduleTag()
+		if terr != nil {
+			s.fail(w, r, terr)
+			return
+		}
+		no.ScheduleTag = tag
+	}
+	cond := store.PutCond{}
+	if r.Method == "MOVE" && dc.ID == src.ID {
+		// Renaming within one collection: the source URI stops existing, so
+		// it must not count as a UID conflict.
+		cond.IgnoreUIDURI = t.uri
+	}
+	created, err := s.Store.PutObject(no, cond)
 	var conflict *store.UIDConflictError
 	switch {
 	case errors.As(err, &conflict):
@@ -749,6 +954,9 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 			return
 		}
 	}
+	if no.ScheduleTag != "" {
+		w.Header().Set("Schedule-Tag", `"`+no.ScheduleTag+`"`)
+	}
 	if !created {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
@@ -758,25 +966,33 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 
 // inboxDefault validates a schedule-default-calendar-URL update; the new
 // calendar slug is recorded in out and applied if the whole PROPPATCH succeeds.
-func (s *Server) inboxDefault(u store.User, it propItem, remove bool, out **string) (known, ok bool) {
+// An href that does not reference a valid calendar collection of the user
+// fails the valid-schedule-default-calendar-URL precondition (RFC 6638 9.2),
+// reported via errXML.
+func (s *Server) inboxDefault(u store.User, it propItem, remove bool, out **string) (known, ok bool, errXML string) {
+	const precondition = "<C:valid-schedule-default-calendar-URL/>"
 	slug := ""
 	if !remove {
 		if len(it.Children) == 0 {
-			return true, false
+			return true, false, precondition
 		}
 		pu, err := url.Parse(strings.TrimSpace(it.Children[0].Text))
 		base := s.homeHref("calendars", u.Username)
 		if err != nil || !strings.HasPrefix(pu.Path, base) {
-			return true, false
+			return true, false, precondition
 		}
 		slug = strings.Trim(strings.TrimPrefix(pu.Path, base), "/")
+		// The href must name a collection itself, not an object in one.
+		if slug == "" || strings.Contains(slug, "/") {
+			return true, false, precondition
+		}
 		c, err := s.Store.GetCollection(u.ID, store.KindCalendar, slug)
 		if err != nil || c.Special != "" {
-			return true, false
+			return true, false, precondition
 		}
 	}
 	*out = &slug
-	return true, true
+	return true, true, ""
 }
 
 // outbox serves the virtual scheduling outbox at calendars/<user>/outbox/.
@@ -820,12 +1036,18 @@ func (s *Server) outboxPost(w http.ResponseWriter, r *http.Request, u store.User
 	results, err := s.sched().HandleOutbox(u, body, recipients)
 	switch {
 	case errors.Is(err, sched.ErrInvalidData):
+		// RFC 6638 5.2 reuses CALDAV:valid-calendar-data (RFC 4791), whose
+		// precondition failures are 403/409 per RFC 4791 1.3.
 		writeError(w, http.StatusForbidden, "<C:valid-calendar-data/>")
 		return
 	case errors.Is(err, sched.ErrInvalidMessage):
-		writeError(w, http.StatusForbidden, "<C:valid-scheduling-message/>")
+		// RFC 6638 5.1/5.2.1: valid-scheduling-message is used with
+		// 400 Bad Request ("The client has provided an invalid scheduling
+		// message").
+		writeError(w, http.StatusBadRequest, "<C:valid-scheduling-message/>")
 		return
 	case errors.Is(err, sched.ErrInvalidOrganizer):
+		// RFC 6638 5.2.2: valid-organizer is used with 403 Forbidden.
 		writeError(w, http.StatusForbidden, "<C:valid-organizer/>")
 		return
 	case err != nil:
@@ -979,6 +1201,12 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 			s.fail(w, r, err)
 			return
 		}
+	}
+	if root == dav("share-resource") {
+		// draft-pot-webdav-resource-sharing 4.3.1: a successful
+		// share-resource POST responds with 204 No Content.
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	w.WriteHeader(http.StatusOK)
 }

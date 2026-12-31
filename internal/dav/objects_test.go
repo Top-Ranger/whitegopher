@@ -44,17 +44,21 @@ func TestCalendarLifecycle(t *testing.T) {
 		<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`)
 	expect(t, st, 201, b)
 	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/work/", "")
-	expect(t, st, 405, b)
+	expect(t, st, 403, b)
+	has(t, b, "resource-must-be-null")
 	// MKCALENDAR needs a CALDAV:mkcalendar body (RFC 4791 5.3.1) and every
 	// requested component must be one the server honors (RFC 4791 5.2.3):
 	// otherwise 403 in a 207, and nothing is created.
 	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<mkcol xmlns="DAV:"><set><prop><resourcetype><collection/></resourcetype></prop></set></mkcol>`)
 	expect(t, st, 400, b)
-	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><c:supported-calendar-component-set><c:comp name="VFREEBUSY"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`)
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/odd/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><c:supported-calendar-component-set><c:comp name="VUNSUPPORTED"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`)
 	expect(t, st, 207, b)
 	has(t, b, "403")
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/odd/", "", "Depth", "0")
 	expect(t, st, 404, b)
+	// VFREEBUSY is a component this server honors (RFC 4791 5.2.3).
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/fb/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><c:supported-calendar-component-set><c:comp name="VFREEBUSY"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 201, b)
 
 	// Create, conditional create, update, read.
 	st, b, h := c.req("PUT", "/dav/calendars/alice/work/ev1.ics", ics, "Content-Type", "text/calendar", "If-None-Match", "*")
@@ -102,10 +106,14 @@ func TestCalendarLifecycle(t *testing.T) {
 	body := `<propfind xmlns="DAV:" xmlns:cs="http://calendarserver.org/ns/"><prop><displayname/><getetag/><cs:getctag/></prop></propfind>`
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/work/", body, "Depth", "1")
 	expect(t, st, 207, b)
-	for _, want := range []string{"<D:displayname>Work</D:displayname>", "/dav/calendars/alice/work/ev1.ics", "urn:whitegopher:sync:2"} {
+	for _, want := range []string{"<D:displayname>Work</D:displayname>", "/dav/calendars/alice/work/ev1.ics"} {
 		if !strings.Contains(b, want) {
 			t.Fatalf("missing %q in %s", want, b)
 		}
+	}
+	// The ctag is the collection-scoped sync token at the current sequence.
+	if !regexp.MustCompile(`urn:whitegopher:sync:\d+:2`).MatchString(b) {
+		t.Fatalf("missing collection-scoped sync token with seq 2 in %s", b)
 	}
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/", `<propfind xmlns="DAV:"><allprop/></propfind>`, "Depth", "1")
 	expect(t, st, 207, b)

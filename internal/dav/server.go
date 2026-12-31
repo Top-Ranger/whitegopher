@@ -131,7 +131,10 @@ func setSecurityHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	h.Set("Cache-Control", "no-store")
+	// RFC 4791 5.3.1 requires MKCALENDAR responses to carry
+	// Cache-Control: no-cache; no-store is kept as the stronger directive
+	// for everything else, and both together satisfy the RFC letter.
+	h.Set("Cache-Control", "no-cache, no-store")
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -353,6 +356,16 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.locate(w, r, u)
 	if !ok {
 		return
+	}
+	switch r.Method {
+	case http.MethodPost, "PROPPATCH", "MKCALENDAR", "MKCOL",
+		http.MethodPut, http.MethodDelete, "COPY", "MOVE":
+		// RFC 6578 5: a stale sync-token in an If header fails the
+		// precondition with 412 before any change is made.
+		if s.ifSyncTokenStale(r, u) {
+			writeError(w, http.StatusPreconditionFailed, "<D:valid-sync-token/>")
+			return
+		}
 	}
 	if t.n >= 3 && t.area == "calendars" && t.slug == "outbox" {
 		s.outbox(w, r, u, t)

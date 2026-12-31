@@ -3,8 +3,10 @@ package dav
 import (
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-ical"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/Top-Ranger/whitegopher/internal/index"
 )
@@ -62,9 +64,9 @@ func (pf propFilter) validate() error {
 		if pr.Name == "" {
 			return errInvalidFilter
 		}
-		// RFC 4791 9.7.3: a param-filter contains either is-not-defined
-		// or a text-match, never neither nor both.
-		if (pr.IsNotDefined == nil) == (pr.TextMatch == nil) {
+		// RFC 4791 9.7.3: a param-filter is is-not-defined, a text-match,
+		// or neither (an existence test on the parameter); never both.
+		if pr.IsNotDefined != nil && pr.TextMatch != nil {
 			return errInvalidFilter
 		}
 		if pr.TextMatch != nil {
@@ -147,26 +149,51 @@ type compFilter struct {
 }
 
 // foldFor returns s folded for a collation: i;octet compares octets,
-// i;ascii-casemap folds only US-ASCII letters (RFC 4790 3.2), and
-// i;unicode-casemap plus the server default fold by Unicode case (simple
-// case folding, approximated by the simple lowercase mapping).
+// i;ascii-casemap folds only US-ASCII letters (RFC 4790 9.2), and
+// i;unicode-casemap prepares s per RFC 5051.
 func foldFor(collation, s string) string {
-	if collation == "i;octet" {
+	switch collation {
+	case "i;octet":
 		return s
-	}
-	if collation == "i;ascii-casemap" {
+	case "i;ascii-casemap":
 		return strings.Map(func(r rune) rune {
 			if r >= 'A' && r <= 'Z' {
 				return r + ('a' - 'A')
 			}
 			return r
 		}, s)
+	default:
+		return prepareUnicode(s)
 	}
-	return strings.ToLower(s)
+}
+
+// prepareUnicode folds s for the i;unicode-casemap collation (RFC 5051
+// section 2): each codepoint is converted to its titlecase mapping and
+// then recursively decomposed (canonical and compatibility
+// decompositions). Processing rune by rune keeps the original codepoint
+// order, as the RFC prescribes; the prepared strings compare as octets.
+func prepareUnicode(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		b.WriteString(norm.NFKD.String(string(unicode.ToTitle(r))))
+	}
+	return b.String()
+}
+
+// foldCollation resolves the collation of a CalDAV text-match: an absent
+// attribute or the "default" identifier means i;ascii-casemap
+// (RFC 4791 7.5 and 9.7.4).
+func (tm *textMatch) foldCollation() string {
+	if tm.Collation == "" || tm.Collation == "default" {
+		return "i;ascii-casemap"
+	}
+	return tm.Collation
 }
 
 func (tm *textMatch) matches(value string) bool {
-	a, b := foldFor(tm.Collation, value), foldFor(tm.Collation, tm.Text)
+	c := tm.foldCollation()
+	a, b := foldFor(c, value), foldFor(c, tm.Text)
 	return strings.Contains(a, b) != (tm.Negate == "yes")
 }
 
@@ -270,6 +297,18 @@ func overlapsSpan(s, e, rs, re time.Time) bool {
 // overrides are evaluated as separate components, so an instance moved by an
 // override can still match at its original time (a rare false positive).
 func overlaps(c *ical.Component, rs, re time.Time) bool {
+	if c.Name == ical.CompFreeBusy {
+		// RFC 4791 9.9: for VFREEBUSY the time-range test applies to
+		// the FREEBUSY periods, not to DTSTART/DTEND.
+		for _, p := range c.Props.Values(ical.PropFreeBusy) {
+			for _, period := range strings.Split(p.Value, ",") {
+				if s, e, ok := index.ParsePeriod(strings.TrimSpace(period)); ok && overlapsSpan(s, e, rs, re) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	s, e, ok := index.Span(c)
 	if !ok {
 		return true // can't tell; err on the side of inclusion

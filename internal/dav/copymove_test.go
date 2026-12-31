@@ -127,3 +127,82 @@ func TestCopyMoveAddressBook(t *testing.T) {
 		"Destination", c.url+"/dav/calendars/alice/cal/c1.vcf")
 	expect(t, st, 403, b)
 }
+
+func TestCopyMoveScheduleTag(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a := e.alice
+	st, b, _ := a.req("MKCALENDAR", "/dav/calendars/alice/other/", "")
+	expect(t, st, 201, b)
+	src := "/dav/calendars/alice/main/meet.ics"
+	st, body, h := a.req("PUT", src, invite("cpymv", "Planning", "0", "", bobAtt))
+	expect(t, st, 201, body)
+	tag1 := tagOf(h)
+	if tag1 == "" {
+		t.Fatal("no Schedule-Tag on a new scheduling object")
+	}
+	dst := a.url + "/dav/calendars/alice/other/copy.ics"
+
+	// RFC 6638 3.2.10: If-Schedule-Tag-Match guards COPY and MOVE too.
+	st, body, _ = a.req("COPY", src, "", "Destination", dst, "If-Schedule-Tag-Match", `"stale"`)
+	expect(t, st, 412, body)
+	st, body, _ = a.req("GET", "/dav/calendars/alice/other/copy.ics", "")
+	expect(t, st, 404, body)
+	st, body, _ = a.req("MOVE", src, "", "Destination", dst, "If-Schedule-Tag-Match", `"stale"`)
+	expect(t, st, 412, body)
+	st, body, h = a.req("GET", src, "")
+	expect(t, st, 200, body)
+	if tagOf(h) != tag1 {
+		t.Fatalf("stale COPY/MOVE changed the source tag: %q -> %q", tag1, tagOf(h))
+	}
+
+	// A cross-collection COPY succeeds; the copy is a new scheduling object
+	// resource and gets its own tag (RFC 6638 3.2.10).
+	st, body, h = a.req("COPY", src, "", "Destination", dst)
+	expect(t, st, 201, body)
+	tag2 := tagOf(h)
+	if tag2 == "" || tag2 == tag1 {
+		t.Fatalf("COPY did not mint a fresh tag: %q -> %q", tag1, tag2)
+	}
+	st, body, h = a.req("GET", "/dav/calendars/alice/other/copy.ics", "")
+	expect(t, st, 200, body)
+	if tagOf(h) != tag2 {
+		t.Fatalf("GET tag %q, COPY response tag %q", tagOf(h), tag2)
+	}
+
+	// COPY within one collection keeps the UID in use by the source, which
+	// fails no-uid-conflict (RFC 4791 5.3.2.1).
+	st, body, _ = a.req("COPY", src, "", "Destination", a.url+"/dav/calendars/alice/main/dup.ics")
+	expect(t, st, 409, body)
+	has(t, body, "no-uid-conflict")
+
+	// MOVE within one collection renames the object: the source URI stops
+	// existing, so it must not count as a UID conflict.
+	renamed := "/dav/calendars/alice/other/renamed.ics"
+	st, body, h = a.req("MOVE", "/dav/calendars/alice/other/copy.ics", "", "Destination", a.url+renamed)
+	expect(t, st, 201, body)
+	tag3 := tagOf(h)
+	if tag3 == "" || tag3 == tag2 {
+		t.Fatalf("MOVE did not mint a fresh tag: %q -> %q", tag2, tag3)
+	}
+	st, body, _ = a.req("GET", "/dav/calendars/alice/other/copy.ics", "")
+	expect(t, st, 404, body)
+	st, body, h = a.req("GET", renamed, "")
+	expect(t, st, 200, body)
+	if tagOf(h) != tag3 {
+		t.Fatalf("GET tag %q, MOVE response tag %q", tagOf(h), tag3)
+	}
+
+	// Overwriting an existing object that has a different UID fails
+	// no-uid-conflict, and neither side changes.
+	existing := "/dav/calendars/alice/other/existing.ics"
+	st, body, _ = a.req("PUT", existing, event("other-uid", "Other", "20260310T100000Z", "20260310T110000Z", ""))
+	expect(t, st, 201, body)
+	st, body, _ = a.req("MOVE", src, "", "Destination", a.url+existing)
+	expect(t, st, 409, body)
+	has(t, body, "no-uid-conflict")
+	st, body, _ = a.req("GET", existing, "")
+	expect(t, st, 200, body)
+	has(t, body, "UID:other-uid")
+	st, body, _ = a.req("GET", src, "")
+	expect(t, st, 200, body)
+}

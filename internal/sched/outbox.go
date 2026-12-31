@@ -33,6 +33,61 @@ type OutboxResult struct {
 	Data      []byte // free-busy reply, when applicable
 }
 
+// validateFreeBusyRequest enforces the RFC 5546 3.3.2 restrictions on a
+// VFREEBUSY free-busy REQUEST posted to the outbox; RFC 6638 5.1 maps
+// violations to 400 valid-scheduling-message.
+func validateFreeBusyRequest(cal *ical.Calendar, fb *ical.Component) error {
+	// Exactly one VFREEBUSY component; no other schedulable component, no
+	// VTIMEZONE and no VALARM (RFC 5546 3.3.2 lists the allowed properties
+	// and components).
+	count := 0
+	var walk func(comps []*ical.Component) error
+	walk = func(comps []*ical.Component) error {
+		for _, c := range comps {
+			switch c.Name {
+			case ical.CompFreeBusy:
+				count++
+			case ical.CompEvent, ical.CompToDo, ical.CompJournal, ical.CompTimezone, ical.CompAlarm:
+				return ErrInvalidMessage
+			}
+			if err := walk(c.Children); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(cal.Children); err != nil {
+		return err
+	}
+	if count != 1 {
+		return ErrInvalidMessage
+	}
+	for _, name := range []string{ical.PropUID, ical.PropDateTimeStamp, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropOrganizer} {
+		if len(fb.Props.Values(name)) != 1 {
+			return ErrInvalidMessage
+		}
+	}
+	if len(fb.Props.Values(ical.PropAttendee)) == 0 {
+		return ErrInvalidMessage
+	}
+	if len(fb.Props.Values(ical.PropContact)) > 1 {
+		return ErrInvalidMessage
+	}
+	for _, name := range []string{ical.PropFreeBusy, ical.PropDuration, "REQUEST-STATUS", ical.PropURL} {
+		if len(fb.Props.Values(name)) != 0 {
+			return ErrInvalidMessage
+		}
+	}
+	// DTSTART/DTEND must be UTC date-times (RFC 5546 3.3.2).
+	for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd} {
+		p := fb.Props.Get(name)
+		if _, err := time.Parse("20060102T150405Z", strings.TrimSpace(p.Value)); err != nil {
+			return ErrInvalidMessage
+		}
+	}
+	return nil
+}
+
 // HandleOutbox processes an iTIP message POSTed by u to their scheduling
 // outbox (explicit scheduling, and free-busy requests). recipients, if
 // non-empty, overrides the recipients derived from the message.
@@ -41,9 +96,21 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 	if err != nil {
 		return nil, ErrInvalidData
 	}
-	method := strings.ToUpper(getValue(cal.Component, ical.PropMethod))
+	methods := cal.Props.Values(ical.PropMethod)
+	method := ""
+	if len(methods) == 1 {
+		method = strings.ToUpper(strings.TrimSpace(methods[0].Value))
+	}
 	comps := schedulable(cal)
-	if !itipMethods[method] || len(comps) == 0 {
+	if len(methods) != 1 || !itipMethods[method] || len(comps) == 0 {
+		return nil, ErrInvalidMessage
+	}
+	// RFC 5545 3.7.3/3.7.4: PRODID and VERSION MUST each be specified once
+	// in the VCALENDAR component, VERSION with the value 2.0.
+	if v := cal.Props.Values(ical.PropVersion); len(v) != 1 || strings.TrimSpace(v[0].Value) != "2.0" {
+		return nil, ErrInvalidMessage
+	}
+	if p := cal.Props.Values(ical.PropProductID); len(p) != 1 || strings.TrimSpace(p[0].Value) == "" {
 		return nil, ErrInvalidMessage
 	}
 	first := comps[0]
@@ -58,6 +125,29 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 			return nil, ErrInvalidMessage
 		}
 		if c.Name == ical.CompToDo && c.Props.Get(ical.PropDue) != nil && c.Props.Get(ical.PropDuration) != nil {
+			return nil, ErrInvalidMessage
+		}
+	}
+	if first.Name == ical.CompFreeBusy {
+		// A free-busy REQUEST must obey the RFC 5546 3.3.2 restrictions;
+		// a REPLY is answered like a request (the server generates free-busy
+		// replies itself, but accepts one posted back).
+		if method == "REQUEST" {
+			if err := validateFreeBusyRequest(cal, first); err != nil {
+				return nil, err
+			}
+		} else if method != "REPLY" {
+			return nil, ErrInvalidMessage
+		}
+	} else if first.Name == ical.CompEvent && method == "REQUEST" {
+		// RFC 5546 3.2.1: a VEVENT REQUEST requires DTSTAMP, DTSTART,
+		// ORGANIZER, SUMMARY, UID and at least one ATTENDEE.
+		for _, name := range []string{ical.PropDateTimeStamp, ical.PropDateTimeStart, ical.PropOrganizer, ical.PropSummary} {
+			if getValue(first, name) == "" {
+				return nil, ErrInvalidMessage
+			}
+		}
+		if len(first.Props.Values(ical.PropAttendee)) == 0 {
 			return nil, ErrInvalidMessage
 		}
 	}
@@ -125,9 +215,9 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 					res.Status = StatusSuccess
 					res.Data = RenderFreeBusy("REPLY", uid, sender, r, start, end, s.now(), busy, tent)
 				}
-			} else if strings.HasPrefix(r, "mailto:") {
-				res.Status = StatusNoScheduler
 			} else {
+				// Unknown recipient: RFC 6638 3.2.9 code 3.7 (address not
+				// recognized as a valid calendar user).
 				res.Status = StatusInvalidUser
 			}
 			out = append(out, res)

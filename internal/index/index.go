@@ -45,7 +45,7 @@ func ParseCard(data []byte) (vcard.Card, error) {
 // and returns its index data. A non-empty errInner is the precondition
 // element to report with a 403.
 func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
-	if !utf8.Valid(data) {
+	if !validUTF8Content(data) {
 		return p, "<C:valid-calendar-data/>" // RFC 5545 3.1: content is UTF-8
 	}
 	cal, err := Parse(data)
@@ -55,9 +55,12 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	if v, _ := cal.Props.Text(ical.PropVersion); v != "2.0" {
 		return p, "<C:valid-calendar-data/>"
 	}
-	// RFC 5545 3.7: the PRODID property MUST be present in every iCalendar
-	// object, so its absence is invalid data, not merely a SHOULD-level gap.
+	// RFC 5545 3.7.1/3.7.2: PRODID and VERSION MUST be present and MUST NOT
+	// occur more than once.
 	if v, _ := cal.Props.Text(ical.PropProductID); strings.TrimSpace(v) == "" {
+		return p, "<C:valid-calendar-data/>"
+	}
+	if len(cal.Props.Values(ical.PropProductID)) > 1 || len(cal.Props.Values(ical.PropVersion)) > 1 {
 		return p, "<C:valid-calendar-data/>"
 	}
 	if cal.Props.Get(ical.PropMethod) != nil {
@@ -72,15 +75,65 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	if len(main) == 0 {
 		return p, "<C:valid-calendar-object-resource/>"
 	}
+	// isXName reports an non-standard (X-) component or property name,
+	// which RFC 4791 5.3.3 requires servers to accept and preserve.
+	isXName := func(name string) bool {
+		return len(name) > 2 && (name[:2] == "X-" || name[:2] == "x-")
+	}
 	p.Component = main[0].Name
 	p.UID, _ = main[0].Props.Text(ical.PropUID)
 	if p.UID == "" {
 		return p, "<C:valid-calendar-object-resource/>"
 	}
 	for _, c := range main {
+		if isXName(c.Name) {
+			continue // non-standard components are opaque extensions
+		}
 		uid, _ := c.Props.Text(ical.PropUID)
 		if c.Name != p.Component || uid != p.UID {
 			return p, "<C:valid-calendar-object-resource/>"
+		}
+		// RFC 5545 3.8.4.7/3.8.7.2: UID and DTSTAMP MUST NOT occur more
+		// than once in a component.
+		if len(c.Props.Values(ical.PropUID)) > 1 || len(c.Props.Values(ical.PropDateTimeStamp)) > 1 {
+			return p, "<C:valid-calendar-data/>"
+		}
+	}
+	// RFC 6638 3.2.4.2: every component of a scheduling object resource must
+	// carry the same ORGANIZER value when one is present, and RFC 6638 7.1
+	// requires the SCHEDULE-AGENT parameter to agree on every ORGANIZER and
+	// on every ATTENDEE naming the same calendar user (absent means SERVER).
+	var organizerVal, organizerAgent string
+	attendeeAgent := map[string]string{}
+	agentOf := func(pr *ical.Prop) string {
+		if a := pr.Params.Get("SCHEDULE-AGENT"); a != "" {
+			return strings.ToUpper(a)
+		}
+		return "SERVER"
+	}
+	for _, c := range main {
+		if isXName(c.Name) {
+			continue
+		}
+		if o := c.Props.Get(ical.PropOrganizer); o != nil {
+			v := strings.ToLower(strings.TrimSpace(o.Value))
+			a := agentOf(o)
+			if organizerVal == "" {
+				organizerVal, organizerAgent = v, a
+			} else if v != organizerVal {
+				return p, "<C:same-organizer-in-all-components/>"
+			} else if a != organizerAgent {
+				return p, "<C:valid-calendar-data/>"
+			}
+		}
+		for i := range c.Props[ical.PropAttendee] {
+			at := &c.Props[ical.PropAttendee][i]
+			key := strings.ToLower(strings.TrimSpace(at.Value))
+			a := agentOf(at)
+			if prev, ok := attendeeAgent[key]; ok && prev != a {
+				return p, "<C:valid-calendar-data/>"
+			}
+			attendeeAgent[key] = a
 		}
 	}
 	// RFC 5545 3.1: every content line's name must be an iana-token/x-name
@@ -91,6 +144,9 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 		return p, "<C:valid-calendar-data/>"
 	}
 	for _, c := range main {
+		if isXName(c.Name) {
+			continue
+		}
 		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDue, ical.PropDateTimeStamp, ical.PropRecurrenceID} {
 			if pr := c.Props.Get(name); pr != nil && !validDateTime(*pr) {
 				return p, "<C:valid-calendar-data/>"
@@ -101,29 +157,175 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 				return p, "<C:valid-calendar-data/>"
 			}
 		}
-	}
-	// RFC 5545 3.8.4.4: a component with RECURRENCE-ID is an override of a
-	// recurrence instance of a master; an orphan override is invalid.
-	hasMaster := false
-	for _, c := range main {
-		if c.Props.Get(ical.PropRecurrenceID) == nil {
-			hasMaster = true
+		// RFC 5545 3.8.2.2/3.8.2.5/3.8.2.3: DTEND and DURATION (VEVENT) or
+		// DUE and DURATION (VTODO) MUST NOT both be present, and DTEND/DUE
+		// MUST be later than DTSTART.
+		dtstart := c.Props.Get(ical.PropDateTimeStart)
+		dtend := c.Props.Get(ical.PropDateTimeEnd)
+		due := c.Props.Get(ical.PropDue)
+		dur := c.Props.Get(ical.PropDuration)
+		if dur != nil && (dtend != nil || due != nil) {
+			return p, "<C:valid-calendar-data/>"
+		}
+		if dtstart != nil {
+			start, err := dtstart.DateTime(time.UTC)
+			if err == nil {
+				for _, end := range []*ical.Prop{dtend, due} {
+					if end == nil {
+						continue
+					}
+					if e, err := end.DateTime(time.UTC); err == nil && !e.After(start) {
+						return p, "<C:valid-calendar-data/>"
+					}
+				}
+			}
+		}
+		// RFC 5545 3.6.6: VALARM components MUST appear inside VEVENT or
+		// VTODO (never at the VCALENDAR level or nested in another VALARM)
+		// and MUST contain exactly one ACTION and one TRIGGER.
+		var checkAlarms func(comps []*ical.Component, insideAlarm bool) bool
+		checkAlarms = func(comps []*ical.Component, insideAlarm bool) bool {
+			for _, sub := range comps {
+				if sub.Name != ical.CompAlarm {
+					if !checkAlarms(sub.Children, insideAlarm) {
+						return false
+					}
+					continue
+				}
+				if insideAlarm || len(sub.Props.Values(ical.PropAction)) != 1 || len(sub.Props.Values(ical.PropTrigger)) != 1 {
+					return false
+				}
+				if !checkAlarms(sub.Children, true) {
+					return false
+				}
+			}
+			return true
+		}
+		if !checkAlarms(c.Children, c.Name == ical.CompAlarm) {
+			return p, "<C:valid-calendar-data/>"
 		}
 	}
-	for _, c := range main {
-		if c.Props.Get(ical.PropRecurrenceID) != nil && !hasMaster {
-			return p, "<C:valid-calendar-object-resource/>"
+	// RFC 5545 3.6.6: no VALARM directly under VCALENDAR.
+	for _, c := range cal.Children {
+		if c.Name == ical.CompAlarm {
+			return p, "<C:valid-calendar-data/>"
 		}
+	}
+	// RFC 5545 3.2.19/3.6.5: VTIMEZONE components must be well-formed,
+	// uniquely identified, and every TZID used alongside them must match a
+	// definition. Objects that use a TZID without defining any VTIMEZONE at
+	// all are accepted (treated as unindexed) for interoperability with
+	// clients that send bare IANA zone names; see docs/features.md.
+	if bad := validateTimezones(cal); bad != "" {
+		return p, bad
 	}
 	ok := false
 	for _, a := range allowed {
-		ok = ok || a == p.Component
+		ok = ok || a == p.Component || isXName(p.Component)
 	}
 	if !ok {
 		return p, "<C:supported-calendar-component/>"
 	}
 	p.First, p.Last = occurrenceBounds(main)
 	return p, ""
+}
+
+// unfold returns the content with folded continuation lines joined back, so
+// validation runs on logical lines. RFC 5545 3.1 notes that simple
+// implementations may fold in the middle of a UTF-8 multi-octet sequence and
+// that implementations must unfold so the original sequence is restored; the
+// raw bytes of such a line are not valid UTF-8, the unfolded bytes are.
+func unfold(data []byte) []byte {
+	data = bytes.TrimPrefix(data, utf8BOM)
+	lines := bytes.Split(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), []byte("\n"))
+	var out []byte
+	for _, ln := range lines {
+		if len(ln) == 0 {
+			continue
+		}
+		if (ln[0] == ' ' || ln[0] == '\t') && len(out) > 0 {
+			out = append(out, ln[1:]...)
+			continue
+		}
+		if len(out) > 0 {
+			out = append(out, '\n')
+		}
+		out = append(out, ln...)
+	}
+	return out
+}
+
+// validUTF8Content reports whether the content is valid UTF-8 once folded
+// lines are joined (RFC 5545 3.1 / RFC 6350 3.2: content is UTF-8).
+func validUTF8Content(data []byte) bool {
+	return utf8.Valid(unfold(data))
+}
+
+// validateTimezones checks the VTIMEZONE components of an object and the
+// TZID parameter values used in it (RFC 5545 3.2.19, 3.6.5). It returns the
+// precondition element to report, or "" when the object is acceptable.
+//
+// Objects that define no VTIMEZONE at all are accepted: clients commonly
+// send bare IANA zone names (Europe/Berlin, America/New_York) without an
+// embedded definition, and rejecting those would break interoperability;
+// such times are indexed as unindexed (docs/features.md). Once an object
+// does define VTIMEZONE components, every TZID it uses must match one of
+// them (a solidus-prefixed value names a globally registered zone and needs
+// no local definition).
+func validateTimezones(cal *ical.Calendar) string {
+	defined := map[string]bool{}
+	zones := 0
+	for _, c := range cal.Children {
+		if c.Name != ical.CompTimezone {
+			continue
+		}
+		zones++
+		tzid, _ := c.Props.Text(ical.PropTimezoneID)
+		if tzid == "" || defined[tzid] {
+			// RFC 5545 3.6.5: TZID is REQUIRED and unique per VTIMEZONE.
+			return "<C:valid-calendar-data/>"
+		}
+		defined[tzid] = true
+		// RFC 5545 3.6.5: each observance needs DTSTART, TZOFFSETFROM and
+		// TZOFFSETTO.
+		for _, sub := range c.Children {
+			if sub.Name != ical.CompTimezoneStandard && sub.Name != ical.CompTimezoneDaylight {
+				continue
+			}
+			for _, name := range []string{ical.PropDateTimeStart, ical.PropTimezoneOffsetFrom, ical.PropTimezoneOffsetTo} {
+				if sub.Props.Get(name) == nil {
+					return "<C:valid-calendar-data/>"
+				}
+			}
+		}
+	}
+	if zones == 0 {
+		return ""
+	}
+	var walk func(comps []*ical.Component) string
+	walk = func(comps []*ical.Component) string {
+		for _, c := range comps {
+			if c.Name == ical.CompTimezone {
+				continue
+			}
+			for _, props := range c.Props {
+				for _, pr := range props {
+					tzid := pr.Params.Get(ical.PropTimezoneID)
+					if tzid == "" || strings.HasPrefix(tzid, "/") {
+						continue
+					}
+					if !defined[tzid] {
+						return "<C:valid-calendar-object-resource/>"
+					}
+				}
+			}
+			if bad := walk(c.Children); bad != "" {
+				return bad
+			}
+		}
+		return ""
+	}
+	return walk(cal.Children)
 }
 
 // dateTimeRE matches the RFC 5545 3.3.5 DATE / DATE-TIME value grammar.
@@ -141,21 +343,41 @@ func validDateTime(pr ical.Prop) bool {
 }
 
 // checkLines validates the content-line grammar of RFC 5545 3.1 (shared with
-// RFC 6350 3.3): each unfolded line is name *(";" param) ":" value, where
-// name and parameter names are 1*(ALPHA / DIGIT / "-") and a parameter value
-// is paramtext (no DQUOTE, ";" or ":") or a properly closed quoted-string.
+// RFC 6350 3.3): each unfolded line is [group "."] name *(";" param) ":" value,
+// where group, name and parameter names are 1*(ALPHA / DIGIT / "-") and a
+// parameter value is paramtext (no DQUOTE, ";" or ":") or a properly closed
+// quoted-string. The group prefix is vCard-only (RFC 6350 3.3 / RFC 2426 2.2);
+// RFC 5545 has no group construct, but accepting it there too is harmless
+// because iana-token names never contain ".".
 func checkLines(data []byte) bool {
 	lines := bytes.Split(bytes.ReplaceAll(bytes.TrimPrefix(data, utf8BOM), []byte("\r\n"), []byte("\n")), []byte("\n"))
 	var logical []byte
+	isNameChar := func(c byte) bool {
+		return c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+	}
 	check := func(line []byte) bool {
 		if len(line) == 0 {
 			return false
 		}
 		i := 0
-		for i < len(line) && (line[i] == '-' || line[i] >= '0' && line[i] <= '9' || line[i] >= 'A' && line[i] <= 'Z' || line[i] >= 'a' && line[i] <= 'z') {
+		for i < len(line) && isNameChar(line[i]) {
 			i++
 		}
-		if i == 0 || i >= len(line) || (line[i] != ':' && line[i] != ';') {
+		if i == 0 {
+			return false
+		}
+		// Optional group prefix: group "." name (RFC 6350 3.3).
+		if i < len(line) && line[i] == '.' {
+			i++
+			start := i
+			for i < len(line) && isNameChar(line[i]) {
+				i++
+			}
+			if i == start {
+				return false
+			}
+		}
+		if i >= len(line) || (line[i] != ':' && line[i] != ';') {
 			return false
 		}
 		if line[i] == ':' {
@@ -208,6 +430,119 @@ func checkLines(data []byte) bool {
 	return true
 }
 
+// cardNameChar reports whether c is valid in a group, property or parameter
+// name (RFC 6350 3.3, RFC 2426 2.2).
+func cardNameChar(c byte) bool {
+	return c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// cardField splits one logical content line into its upper-cased property
+// name and raw value, mirroring the grammar checkLines enforces.
+func cardField(line []byte) (name string, value []byte, ok bool) {
+	i := 0
+	for i < len(line) && cardNameChar(line[i]) {
+		i++
+	}
+	if i == 0 {
+		return "", nil, false
+	}
+	start := 0
+	if i < len(line) && line[i] == '.' {
+		i++
+		start = i
+		for i < len(line) && cardNameChar(line[i]) {
+			i++
+		}
+		if i == start {
+			return "", nil, false
+		}
+	}
+	name = strings.ToUpper(string(line[start:i]))
+	for i < len(line) && line[i] != ':' {
+		if line[i] == '"' {
+			i++
+			for i < len(line) && line[i] != '"' {
+				i++
+			}
+			if i >= len(line) {
+				return "", nil, false
+			}
+		}
+		i++
+	}
+	if i >= len(line) {
+		return "", nil, false
+	}
+	return name, line[i+1:], true
+}
+
+// cardComponents counts the SEMI-COLON-separated components of a structured
+// value; a backslash escapes the following character (RFC 6350 3.3).
+func cardComponents(value []byte) int {
+	n := 1
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' {
+			i++
+			continue
+		}
+		if value[i] == ';' {
+			n++
+		}
+	}
+	return n
+}
+
+// checkCardStructured enforces the structured N and ADR value grammars. For
+// 3.0 cards RFC 2426 allows 1-5 N components (n-value = 0*4(text-value
+// *("," text-value) ";") text-value) and 1-7 ADR components (adr-value =
+// 0*6(text-value ";") text-value) and requires N to be present; for 4.0 cards
+// RFC 6350 6.2.2/6.3.1 fix N at five components (N-value = list-component
+// 4(";" list-component)) and ADR at seven.
+func checkCardStructured(data []byte, version string) bool {
+	if version != "3.0" && version != "4.0" {
+		return true
+	}
+	var logical []byte
+	hasN := false
+	check := func(line []byte) bool {
+		name, value, ok := cardField(line)
+		if !ok {
+			return true
+		}
+		switch name {
+		case "N":
+			hasN = true
+			if version == "3.0" {
+				return cardComponents(value) <= 5
+			}
+			return cardComponents(value) == 5
+		case "ADR":
+			if version == "3.0" {
+				return cardComponents(value) <= 7
+			}
+			return cardComponents(value) == 7
+		}
+		return true
+	}
+	for _, ln := range bytes.Split(bytes.ReplaceAll(bytes.TrimPrefix(data, utf8BOM), []byte("\r\n"), []byte("\n")), []byte("\n")) {
+		if len(ln) == 0 {
+			continue
+		}
+		if ln[0] == ' ' || ln[0] == '\t' {
+			logical = append(logical, ln[1:]...)
+			continue
+		}
+		if logical != nil && !check(logical) {
+			return false
+		}
+		logical = append([]byte(nil), ln...)
+	}
+	if logical != nil && !check(logical) {
+		return false
+	}
+	return version != "3.0" || hasN
+}
+
 // occurrenceBounds computes unix-second bounds over all components of one
 // object. Anything it cannot determine yields NULL (unknown/unbounded),
 // which keeps the object a candidate for every time-range query.
@@ -215,6 +550,30 @@ func occurrenceBounds(comps []*ical.Component) (first, last sql.NullInt64) {
 	var lo, hi time.Time
 	bounded := true
 	for _, c := range comps {
+		if c.Name == ical.CompFreeBusy {
+			// RFC 4791 9.9: a VFREEBUSY's busy time is its FREEBUSY
+			// periods, not DTSTART/DTEND (which it may not even have).
+			found := false
+			for _, p := range c.Props.Values(ical.PropFreeBusy) {
+				for _, period := range strings.Split(p.Value, ",") {
+					s, e, ok := ParsePeriod(strings.TrimSpace(period))
+					if !ok {
+						continue
+					}
+					found = true
+					if lo.IsZero() || s.Before(lo) {
+						lo = s
+					}
+					if e.After(hi) {
+						hi = e
+					}
+				}
+			}
+			if !found {
+				return first, last // unknown bounds: candidate for everything
+			}
+			continue
+		}
 		start, end, ok := Span(c)
 		if !ok {
 			return first, last
@@ -297,10 +656,44 @@ func Span(c *ical.Component) (start, end time.Time, ok bool) {
 	return start, end, true
 }
 
+// ParsePeriod parses one RFC 5545 3.3.9 period value ("start/end" or
+// "start/duration") as a UTC, floating or all-day date-time pair.
+func ParsePeriod(v string) (start, end time.Time, ok bool) {
+	parts := strings.SplitN(v, "/", 2)
+	if len(parts) != 2 {
+		return start, end, false
+	}
+	parseTime := func(s string) (time.Time, error) {
+		for _, f := range []string{"20060102T150405Z", "20060102T150405", "20060102"} {
+			if t, err := time.Parse(f, s); err == nil {
+				return t, nil
+			}
+		}
+		return time.Time{}, errBadPeriod
+	}
+	var err error
+	if start, err = parseTime(parts[0]); err != nil {
+		return start, end, false
+	}
+	if end, err = parseTime(parts[1]); err != nil {
+		d, derr := (&ical.Prop{Name: "X-PERIOD-END", Value: parts[1]}).Duration()
+		if derr != nil {
+			return start, end, false
+		}
+		end = start.Add(d)
+	}
+	if end.Before(start) {
+		return start, end, false
+	}
+	return start, end, true
+}
+
+var errBadPeriod = errors.New("bad period value")
+
 // Card validates a single vCard: RFC 6350 makes FN and UID mandatory, and
 // RFC 6352 5.1 requires every card in an address book to carry a UID.
 func Card(data []byte) (p Parsed, errInner string) {
-	if !utf8.Valid(data) {
+	if !validUTF8Content(data) {
 		return p, "<A:valid-address-data/>" // RFC 6350 3.2: content is UTF-8
 	}
 	// RFC 6350 3.3/5: content-line and parameter grammar (go-vcard is lenient,
@@ -316,7 +709,11 @@ func Card(data []byte) (p Parsed, errInner string) {
 	if _, err := dec.Decode(); !errors.Is(err, io.EOF) {
 		return p, "<A:valid-address-data/>" // more than one card
 	}
-	if v := card.Value(vcard.FieldVersion); v != "3.0" && v != "4.0" && v != "2.1" {
+	version := card.Value(vcard.FieldVersion)
+	if version != "3.0" && version != "4.0" && version != "2.1" {
+		return p, "<A:valid-address-data/>"
+	}
+	if !checkCardStructured(data, version) {
 		return p, "<A:valid-address-data/>"
 	}
 	p.Component = "VCARD"

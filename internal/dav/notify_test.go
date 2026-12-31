@@ -43,7 +43,9 @@ func TestLocalNotificationMail(t *testing.T) {
 	has(t, got[0], "bob@example.com|Invitation: Planning|", "Alice <alice@example.com>", "Tuesday, 10 March 2026, 10:00–11:00 UTC")
 
 	// An update to a known event is not mailed.
-	st, body, _ = a.req("PUT", path, strings.Replace(invite("n", "Planning", "1", "", bobAtt), "20260310T100000Z", "20260311T100000Z", 1))
+	moved := strings.Replace(invite("n", "Planning", "1", "", bobAtt), "20260310T100000Z", "20260311T100000Z", 1)
+	moved = strings.Replace(moved, "20260310T110000Z", "20260311T110000Z", 1)
+	st, body, _ = a.req("PUT", path, moved)
 	expect(t, st, 204, body)
 	if got := mail.texts(); len(got) != 1 {
 		t.Fatalf("update must not be mailed: %q", got)

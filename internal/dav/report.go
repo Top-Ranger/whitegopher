@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,9 +24,24 @@ type propList struct {
 	Items []struct {
 		XMLName xml.Name
 		// Children of calendar-data (ignored for other properties).
-		Comp   *compXML `xml:"urn:ietf:params:xml:ns:caldav comp"`
-		Expand *spanXML `xml:"urn:ietf:params:xml:ns:caldav expand"`
-		Limit  *spanXML `xml:"urn:ietf:params:xml:ns:caldav limit-recurrence-set"`
+		Comp          *compXML `xml:"urn:ietf:params:xml:ns:caldav comp"`
+		Expand        *spanXML `xml:"urn:ietf:params:xml:ns:caldav expand"`
+		Limit         *spanXML `xml:"urn:ietf:params:xml:ns:caldav limit-recurrence-set"`
+		LimitFreeBusy *spanXML `xml:"urn:ietf:params:xml:ns:caldav limit-freebusy-set"`
+		// content-type and version attributes of address-data (RFC 6352
+		// 6.2); calendar-data carries a content-type attribute too, which
+		// is captured here but not acted on.
+		ContentType string `xml:"content-type,attr"`
+		Version     string `xml:"version,attr"`
+		// Children of address-data (RFC 6352 10.4): allprop or prop
+		// selectors narrowing the returned vCard properties.
+		AddrAllProp *struct{}     `xml:"urn:ietf:params:xml:ns:carddav allprop"`
+		AddrProps   []addrPropXML `xml:"urn:ietf:params:xml:ns:carddav prop"`
+		// Any other child of calendar-data is a spec error (RFC 4791 9.6
+		// defines the complete content model).
+		Extra []struct {
+			XMLName xml.Name
+		} `xml:",any"`
 	} `xml:",any"`
 }
 
@@ -34,15 +51,58 @@ func (p *propList) propfind() (propfind, error) {
 		for _, it := range p.Items {
 			pf.props = append(pf.props, it.XMLName)
 			if it.XMLName == cal("calendar-data") {
-				cd, err := newCalData(it.Comp, it.Expand, it.Limit)
+				if len(it.Extra) > 0 {
+					return pf, errUnexpectedCalDataChild
+				}
+				cd, err := newCalData(it.Comp, it.Expand, it.Limit, it.LimitFreeBusy)
 				if err != nil {
 					return pf, err
 				}
 				pf.calData = cd
 			}
+			if it.XMLName == card("address-data") {
+				ad, err := newAddrDataSpec(it.ContentType, it.Version)
+				if err != nil {
+					return pf, err
+				}
+				pf.addrData = ad
+				sel, err := newAddrDataSel(it.AddrAllProp, it.AddrProps, len(it.Extra))
+				if err != nil {
+					return pf, err
+				}
+				pf.addrSel = sel
+			}
 		}
 	}
 	return pf, nil
+}
+
+// addrDataSpec is the format a REPORT asks address-data to be returned in:
+// the content-type and version attributes of the address-data element
+// (RFC 6352 6.2). An empty version means any version is acceptable.
+type addrDataSpec struct {
+	contentType string
+	version     string
+}
+
+// errUnsupportedAddressData marks an address-data request for a format the
+// server does not support at all; it fails the supported-address-data
+// precondition for the whole report (RFC 6352 6.3.2.1).
+var errUnsupportedAddressData = errors.New("unsupported address-data format")
+
+func newAddrDataSpec(contentType, version string) (*addrDataSpec, error) {
+	if contentType != "" {
+		mt, _, err := mime.ParseMediaType(contentType)
+		if err != nil || !strings.EqualFold(mt, "text/vcard") {
+			return nil, errUnsupportedAddressData
+		}
+	}
+	switch version {
+	case "", "2.1", "3.0", "4.0":
+	default:
+		return nil, errUnsupportedAddressData
+	}
+	return &addrDataSpec{contentType: contentType, version: version}, nil
 }
 
 type multigetReq struct {
@@ -52,12 +112,12 @@ type multigetReq struct {
 
 type syncReq struct {
 	Token string    `xml:"DAV: sync-token"`
-	Level string    `xml:"DAV: sync-level"`
+	Level *string   `xml:"DAV: sync-level"`
 	Prop  *propList `xml:"DAV: prop"`
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t target) {
-	if t.n != 3 {
+	if t.n != 3 && t.n != 4 {
 		writeError(w, http.StatusForbidden, "<D:supported-report/>")
 		return
 	}
@@ -77,10 +137,14 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, u store.User, t 
 	}
 	isCal := c.Kind == store.KindCalendar
 	switch {
+	case root == cal("free-busy-query") && isCal && c.Special == "":
+		// RFC 4791 7.10: the report targets a collection or a single
+		// calendar object resource.
+		s.freeBusyQuery(w, r, u, c, t, body)
+	case t.n != 3:
+		writeError(w, http.StatusForbidden, "<D:supported-report/>")
 	case root == cal("calendar-multiget") && isCal, root == card("addressbook-multiget") && !isCal:
 		s.multiget(w, r, u, c, body)
-	case root == cal("free-busy-query") && isCal && c.Special == "":
-		s.freeBusyQuery(w, r, u, c, body)
 	case root == cal("calendar-query") && isCal:
 		s.calendarQuery(w, r, u, c, body)
 	case root == card("addressbook-query") && !isCal:
@@ -146,7 +210,11 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		if errors.Is(err, errUnsupportedAddressData) {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+		} else {
+			http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		}
 		return
 	}
 	base := s.collHref(areaOf(c.Kind), u.Username, c.Slug)
@@ -173,7 +241,15 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 
 func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
 	var req syncReq
-	if err := xml.Unmarshal(body, &req); err != nil || (req.Level != "" && req.Level != "1") {
+	if err := xml.Unmarshal(body, &req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// RFC 6578 6.1/6.3: the request MUST contain one sync-level element
+	// whose text is "1" or "infinite"; a missing element or any other
+	// text is a bad request. Collections are flat, so both levels
+	// report the same member set.
+	if req.Level == nil || (*req.Level != "1" && *req.Level != "infinite") {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -184,16 +260,30 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 	}
 	var since int64
 	if tok := strings.TrimSpace(req.Token); tok != "" {
-		n, ok := strings.CutPrefix(tok, "urn:whitegopher:sync:")
-		since, err = strconv.ParseInt(n, 10, 64)
-		if !ok || err != nil || since < 0 || since > seq {
+		// RFC 6578 3.4: the token must be one previously returned for
+		// this collection; a token from another collection (or a forged
+		// one) fails the valid-sync-token precondition.
+		rest, ok := strings.CutPrefix(tok, "urn:whitegopher:sync:")
+		collStr, numStr, found := strings.Cut(rest, ":")
+		collID, errColl := strconv.ParseInt(collStr, 10, 64)
+		n, errNum := strconv.ParseInt(numStr, 10, 64)
+		if !ok || !found || errColl != nil || errNum != nil || collID != c.ID {
+			writeError(w, http.StatusForbidden, "<D:valid-sync-token/>")
+			return
+		}
+		since = n
+		if since < 0 || since > seq {
 			writeError(w, http.StatusForbidden, "<D:valid-sync-token/>")
 			return
 		}
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		if errors.Is(err, errUnsupportedAddressData) {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+		} else {
+			http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		}
 		return
 	}
 	wantData := false
@@ -251,7 +341,7 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 			}
 		}
 	}
-	writeMultistatus(w, pf, out, "<D:sync-token>"+syncToken(seq)+"</D:sync-token>")
+	writeMultistatus(w, pf, out, "<D:sync-token>"+syncToken(c.ID, seq)+"</D:sync-token>")
 }
 
 // respondObjects writes the multistatus for query results.
@@ -267,29 +357,51 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 	var req struct {
 		Prop   *propList `xml:"DAV: prop"`
 		Filter struct {
-			Comp compFilter `xml:"urn:ietf:params:xml:ns:caldav comp-filter"`
+			Comps []compFilter `xml:"urn:ietf:params:xml:ns:caldav comp-filter"`
+			// RFC 4791 9.7: the filter element holds exactly one
+			// comp-filter and nothing else.
+			Extra []struct {
+				XMLName xml.Name
+			} `xml:",any"`
 		} `xml:"urn:ietf:params:xml:ns:caldav filter"`
 	}
-	if err := xml.Unmarshal(body, &req); err != nil || !strings.EqualFold(req.Filter.Comp.Name, ical.CompCalendar) {
+	if err := xml.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
 		return
 	}
-	if err := req.Filter.Comp.validate(); err != nil {
-		// RFC 4791 7.5: an unsupported collation gets the supported-collation
-		// precondition; other filter errors are 400 valid-filter.
+	// RFC 4791 7.8 with 1.3: an invalid filter fails the valid-filter
+	// precondition, which maps to 403 (or 409) with a DAV:error body.
+	invalid := func() {
+		writeError(w, http.StatusForbidden, "<C:valid-filter/>")
+	}
+	if len(req.Filter.Extra) > 0 || len(req.Filter.Comps) != 1 ||
+		!strings.EqualFold(req.Filter.Comps[0].Name, ical.CompCalendar) {
+		invalid()
+		return
+	}
+	if err := req.Filter.Comps[0].validate(); err != nil {
+		// RFC 4791 7.5: an unsupported collation gets the
+		// supported-collation precondition instead.
 		if errors.Is(err, errUnsupportedCollation) {
 			writeError(w, http.StatusForbidden, "<C:supported-collation/>")
 		} else {
-			writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
+			invalid()
 		}
 		return
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		if errors.Is(err, errBadCalDataSpan) {
+			// Malformed expand/limit-recurrence-set/limit-freebusy-set
+			// attributes (RFC 4791 9.6.5-9.6.7) fail the same
+			// valid-filter precondition as a bad filter.
+			invalid()
+		} else {
+			http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		}
 		return
 	}
-	top := req.Filter.Comp
+	top := req.Filter.Comps[0]
 	// SQL prefilter: valid only for a single, positive, direct child filter.
 	var component string
 	var from, to *int64
@@ -299,7 +411,7 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		if cf.TimeRange != nil {
 			rs, re, err := cf.TimeRange.bounds()
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
+				invalid()
 				return
 			}
 			if !rs.IsZero() {
@@ -335,7 +447,10 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 		Prop   *propList      `xml:"DAV: prop"`
 		Filter cardFilterSpec `xml:"urn:ietf:params:xml:ns:carddav filter"`
 		Limit  *struct {
-			NResults int `xml:"urn:ietf:params:xml:ns:carddav nresults"`
+			// Kept as raw text: RFC 6352 8.6.1 defines nresults as a
+			// non-negative integer, and values too large for a machine
+			// int are still valid (they simply never truncate).
+			NResults []string `xml:"urn:ietf:params:xml:ns:carddav nresults"`
 		} `xml:"urn:ietf:params:xml:ns:carddav limit"`
 	}
 	if err := xml.Unmarshal(body, &req); err != nil {
@@ -351,6 +466,20 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 			http.Error(w, "invalid filter", http.StatusBadRequest)
 		}
 		return
+	}
+	limitN := 0
+	if req.Limit != nil {
+		// Exactly one nresults child, in the CardDAV namespace, holding
+		// ASCII digits only (RFC 6352 8.6.1 / 10.6 DTD).
+		if len(req.Limit.NResults) != 1 || !isASCIIDigits(req.Limit.NResults[0]) {
+			http.Error(w, "invalid filter", http.StatusBadRequest)
+			return
+		}
+		if n, err := strconv.ParseUint(req.Limit.NResults[0], 10, 64); err == nil && n < uint64(math.MaxInt) {
+			limitN = int(n)
+		}
+		// An nresults too large for uint64 is valid and simply never
+		// truncates; limitN stays 0 (no limit).
 	}
 	cands, err := s.Store.QueryObjects(c.ID, "", nil, nil)
 	if err != nil {
@@ -369,13 +498,17 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid address-data request", http.StatusBadRequest)
+		if errors.Is(err, errUnsupportedAddressData) {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+		} else {
+			http.Error(w, "invalid address-data request", http.StatusBadRequest)
+		}
 		return
 	}
-	if req.Limit != nil && req.Limit.NResults > 0 && len(hits) > req.Limit.NResults {
+	if limitN > 0 && len(hits) > limitN {
 		// RFC 6352 8.6.1: send the first nresults matches and flag the
 		// request URI as truncated.
-		hits = hits[:req.Limit.NResults]
+		hits = hits[:limitN]
 		out := make([]resource, 0, len(hits)+1)
 		for _, o := range hits {
 			out = append(out, withData(s.objectRes(u, c, o), c, o, pf))
@@ -392,8 +525,9 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 }
 
 // freeBusyQuery answers a free-busy-query REPORT (RFC 4791 7.10) for one
-// calendar with a VFREEBUSY.
-func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
+// calendar collection or, when t names an object, a single calendar object
+// resource, with a VFREEBUSY.
+func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, t target, body []byte) {
 	var req struct {
 		TimeRange timeRange `xml:"urn:ietf:params:xml:ns:caldav time-range"`
 	}
@@ -408,13 +542,27 @@ func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.U
 		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
 		return
 	}
-	c.Transparent = false // asked for explicitly
-	busy, tent, err := s.sched().FreeBusy(u, []store.Collection{c}, start, end)
+	uid := "fb-" + index.ETag([]byte(start.String()+end.String()+c.Slug+t.uri))
+	var busy, tent []sched.Period
+	if t.n == 4 {
+		o, oerr := s.Store.GetObject(c.ID, t.uri)
+		if errors.Is(oerr, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if oerr != nil {
+			s.fail(w, r, oerr)
+			return
+		}
+		busy, tent, err = s.sched().FreeBusyObject(u, o.Data, start, end)
+	} else {
+		c.Transparent = false // asked for explicitly
+		busy, tent, err = s.sched().FreeBusy(u, []store.Collection{c}, start, end)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	uid := "fb-" + index.ETag([]byte(start.String()+end.String()+c.Slug))
 	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Write(sched.RenderFreeBusy("", uid, "", "", start, end, time.Now(), busy, tent))
 }

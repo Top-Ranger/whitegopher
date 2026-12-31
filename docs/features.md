@@ -32,8 +32,8 @@ and create nothing — are refused; `CALDAV:calendar-timezone` is accepted only
 as an iCalendar object with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
 `MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
 component the server does not honor fails as a whole instead of being
-silently reinterpreted; collection names may not contain spaces; no WebDAV locking, `COPY`/`MOVE` or ACL
-methods (the `DAV` header therefore advertises class 1 plus the
+silently reinterpreted; collection names may not contain spaces; no WebDAV locking or ACL
+methods and no collection `COPY`/`MOVE` (object `COPY`/`MOVE` is implemented; the `DAV` header therefore advertises class 1 plus the
 CalDAV/CardDAV, sharing, `sync-collection` and `quota` tokens, not `3` or
 `access-control`); `PROPFIND` on `/` answers only the current-user-principal and the DAV
 root; objects are limited by `limits.max_request_mib` (10 MiB by default).
@@ -75,7 +75,13 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   (`text/calendar` for calendars; `text/vcard` — or the legacy alias
   `text/x-vcard` — for address books), since without it the media type cannot be
   checked; anything else gets `403 supported-calendar-data` /
-  `supported-address-data`. Objects are validated on `PUT`
+  `supported-address-data`, and so does an unsupported `version` parameter
+  (anything but `2.0` for calendars, `2.1`/`3.0`/`4.0` for address books —
+  RFC 4791 §5.3.2.1 / RFC 6352 §6.3.2.1 treat the parameter as part of the
+  media type). A `charset` parameter other than `utf-8`/`us-ascii` (any
+  case) gets `415`, since objects are stored and returned verbatim as
+  UTF-8 and another declared charset cannot be honored (RFC 5545 §3.1.4/§6,
+  RFC 9110 §15.5.16). Objects are validated on `PUT`
   (iCalendar 2.0 with the mandatory `PRODID`, vCard 2.1/3.0/4.0 with the
   mandatory `FN` and `UID`, one UID per object, allowed component
   types; UTF-8 required — RFC 5545 §3.1 / RFC 6350 §3.2 — with a leading BOM
@@ -85,6 +91,13 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   compared strongly and checked atomically with the write (`412` on mismatch);
   `If-None-Match` uses weak comparison and also covers explicit ETag lists
   (`412` on match, not just `*`); on the public feed it is weak as well.
+  Cards are served in their stored version: the response `Content-Type`
+  carries `version=<stored>` and `address-data` elements carry a matching
+  `version` attribute; a `GET` whose `Accept` or a report `address-data`
+  element requests a different vCard version fails with
+  `403 supported-address-data-conversion` (top-level for `GET`, per-href in
+  reports) since no conversion between vCard versions is performed
+  (RFC 6352 §5.1).
 - Reports: `calendar-multiget`, `calendar-query` (component, property,
   parameter and text-match filters; time-range with recurrence expansion),
   `addressbook-multiget`, `addressbook-query` (`anyof`/`allof`, `contains`,
@@ -92,23 +105,41 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `free-busy-query`. The `Depth` header is enforced where the RFCs require it:
   `sync-collection` only with `Depth: 0` (`400` otherwise, RFC 6578 3.6) and
   `addressbook-query` only with a `Depth` header of `0` or `1` (RFC 6352 8.6).
+  `sync-collection` also requires exactly one `sync-level` element whose
+  text is `1` or `infinite` (RFC 6578 6.1/6.3); anything else — including a
+  missing or empty element — gets `400`. Collections are flat, so both
+  levels report the same members.
   Invalid filter attributes — unknown `test`/`match-type`, malformed
-  or inverted `time-range`, and constructs the RFC DTDs rule out (a CardDAV
-  `prop-filter` without any child, a `param-filter` with neither or both of
-  `is-not-defined`/`text-match`, `is-not-defined` combined with anything
-  else) — get `400` rather than being silently reinterpreted, and so does a
+  or inverted `time-range`, and constructs the RFC DTDs rule out
+  (`is-not-defined` combined with `text-match`/`param-filter`, a
+  `param-filter` with both of `is-not-defined`/`text-match`) — get `400`
+  rather than being silently reinterpreted, and so does a
   REPORT body that is not well-formed XML; an unsupported
   collation gets `403 supported-collation` (RFC 4791 7.5, RFC 6352 8.3).
-  `i;ascii-casemap` folds US-ASCII letters only, `i;unicode-casemap` and the
-  default fold by Unicode case (RFC 4790/5051). Collections advertise the supported collations
-  (`i;ascii-casemap`, `i;unicode-casemap`, `i;octet`; `default` means the
-  case-insensitive one) via `supported-collation-set`.
-- Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`), `expand`
+  An empty CardDAV `prop-filter`/`param-filter` is an existence test on
+  the property/parameter (RFC 6352 10.5.1/10.5.2), and filter and
+  selection names honor vCard group prefixes: a bare name matches
+  properties in any group, a `group.name` name matches exactly that
+  group (RFC 6352 10.5.1, 10.4.2). `i;ascii-casemap` folds US-ASCII
+  letters only (RFC 4790 9.2); `i;unicode-casemap` prepares strings per
+  RFC 5051 (titlecase mapping, then recursive decomposition). The
+  default collation is `i;ascii-casemap` for CalDAV (RFC 4791 7.5) and
+  `i;unicode-casemap` for CardDAV (RFC 6352 10.5.4). Collections
+  advertise the supported collations (`i;ascii-casemap`,
+  `i;unicode-casemap`, `i;octet`) via `supported-collation-set`.
+- Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`,
+  including `prop novalue="yes"`, which returns the property name and
+  parameters with a trailing `:` and no value, RFC 4791 9.6.4; an empty
+  `comp` returns the component with all its properties), `expand`
   (instances of a series within a window, in UTC, or as dates for all-day
   events; the moved instances of overrides at their new time) and
   `limit-recurrence-set`, in `calendar-query`, `calendar-multiget` and
   `sync-collection`. Malformed `expand`/`limit-recurrence-set` attributes
   (non-UTC, `end` not after `start`) get `400` (RFC 4791 9.6.5/9.6.6).
+- Partial `address-data` in `addressbook-query`, `addressbook-multiget`
+  and `sync-collection` (RFC 6352 10.4): `allprop` or `prop` selectors
+  with `name` (group prefixes honored) and `novalue` narrow the returned
+  vCard properties; without selectors the whole card is returned.
 - `addressbook-query` honors `<limit><nresults>`: the first matches are sent
   and the collection gets `507` with `number-of-matches-within-limits`.
 - Objects carry `Last-Modified` (and `DAV:getlastmodified`); a `GET` with
@@ -134,7 +165,12 @@ only `text/calendar` and `text/vcard` are served (PUT additionally accepts the
 legacy `text/x-vcard` alias, see above); if a series cannot be expanded
 reliably when `expand` is requested (unknown `TZID`, more instances than the
 internal cap), the object is returned unexpanded instead of failing the report
-— a deliberate deviation from the MUST in RFC 4791 9.6.5.
+— a deliberate deviation from the MUST in RFC 4791 9.6.5;
+dead properties are not stored: a `PROPPATCH`, `MKCOL` or `MKCALENDAR` that
+sets a property in an unknown namespace fails that property (with `403` in the
+`207` multistatus, and nothing is created for `MKCOL`/`MKCALENDAR`), where
+RFC 4918 requires servers to record dead properties; the `expand-property`
+REPORT (RFC 3253 3.8, required by RFC 4791 7.1) is not implemented.
 
 ## Scheduling (RFC 6638 / iTIP)
 
@@ -143,28 +179,38 @@ Advertised as `calendar-auto-schedule`; processing is server-side ("implicit").
 - Every user has a scheduling **inbox** (`/dav/calendars/<user>/inbox/`, read
   only except for deleting items) and an **outbox** (`.../outbox/`, POST only,
   with `Content-Type: text/calendar` required on the POST).
-  The names `inbox` and `outbox` are reserved. Inbox items older than
-  `scheduling.inbox_retention_days` (90) are pruned; clients are told through sync.
+  The names `inbox` and `outbox` are reserved. Every delivery is appended as a
+  new inbox message (earlier messages are never overwritten); inbox items older
+  than `scheduling.inbox_retention_days` (90) are pruned; clients are told
+  through sync.
 - Users are matched by account **email** (case-insensitive, unique) or
   principal URL; both appear in `calendar-user-address-set`.
 - An organizer saving or deleting an event sends REQUEST or CANCEL to the
   attendees; an attendee changing their answer (or deleting the event) sends a
-  REPLY. Local recipients get the iTIP message in their inbox **and** the event
-  in their default calendar (chosen in the admin UI or with
-  `schedule-default-calendar-URL`). Replies update the organizer's copy, and
-  delivery results are recorded as `SCHEDULE-STATUS`. A reply to a single
-  instance of a recurring series creates the matching override in the
-  organizer's copy. Attendees with
-  `SCHEDULE-AGENT=CLIENT` are left to the client.
+  REPLY, and an attendee adding an `EXDATE` declines that recurrence instance
+  with a REPLY (RFC 6638 3.2.2.1). Local recipients get the iTIP message in
+  their inbox **and** the event in their default calendar (chosen in the admin
+  UI or with `schedule-default-calendar-URL`; the property is published only
+  when explicitly set, and deleting the default calendar or setting the
+  property to an invalid target fails with `default-calendar-needed` resp.
+  `valid-schedule-default-calendar-URL`, RFC 6638 9.2). Replies update the
+  organizer's copy, and delivery results are recorded as `SCHEDULE-STATUS`.
+  A reply to a single instance of a recurring series creates the matching
+  override in the organizer's copy. Attendees with
+  `SCHEDULE-AGENT=CLIENT` are left to the client; the parameter must agree
+  across all components of an object (RFC 6638 7.1) and is never included in
+  delivered messages. `SCHEDULE-FORCE-SEND=REQUEST` (organizer) resp. `=REPLY`
+  (attendee) forces a message for an otherwise insignificant change; unknown
+  values are ignored and reported with status `2.3`, and the parameter is
+  removed from the stored object after processing (RFC 6638 7.2).
 - Attendees without an account get an iMIP email when `smtp` is configured;
-  otherwise they are marked `5.3` (no scheduling support).
+  otherwise they are marked `3.7` (address not recognized, RFC 6638 3.2.9).
 - `Schedule-Tag` (header and `CALDAV:schedule-tag` property) on scheduling
   objects, and `If-Schedule-Tag-Match` on `PUT`/`DELETE` (`412` on mismatch).
-  The tag changes when the organizer makes a *significant* change (start, end,
-  duration, due, recurrence rule/dates/exceptions, status, location, a higher
-  `SEQUENCE`, or an instance added or removed) and whenever the server applies
-  a REQUEST, CANCEL or REPLY to a copy. `Schedule-Reply: F` keeps an
-  attendee's change or deletion from being sent to the organizer.
+  The tag changes on **any** direct change to the object (RFC 6638 3.2.10) and
+  whenever the server applies a REQUEST, CANCEL or REPLY to a copy.
+  `Schedule-Reply: F` keeps an attendee's change or deletion from being sent
+  to the organizer.
 - Local attendees can also get a plain-text email (title, day and time,
   organizer, location; no attachment) when they are invited to a **new** event
   or an event is cancelled, deleted, or they are removed from it. This is for
@@ -208,8 +254,13 @@ that send `If-Match` are not affected.
 
 ## Free-busy
 
-- `free-busy-query` on a calendar, and VFREEBUSY requests POSTed to the outbox
-  (per-recipient `schedule-response`).
+- `free-busy-query` on a calendar or a single calendar object resource, and
+  VFREEBUSY requests POSTed to the outbox (per-recipient `schedule-response`).
+  Outbox free-busy REQUESTs are validated against the RFC 5546 3.3.2
+  restrictions (single VFREEBUSY, required UID/DTSTAMP/DTSTART/DTEND/ORGANIZER,
+  at least one ATTENDEE, no FREEBUSY/DURATION/REQUEST-STATUS/URL properties,
+  UTC date-times); violations get `400 valid-scheduling-message`, an organizer
+  that is not the poster gets `403 valid-organizer`.
 - Busy time comes from all of a user's calendars that are not marked
   transparent (`schedule-calendar-transp`), with recurrences expanded, overrides
   and cancelled instances honored, `TRANSP` and `STATUS` respected, tentative
@@ -250,8 +301,9 @@ towards the sharee's availability.
   resources for owners, and `CS:invite-reply` POSTs to the home set to accept or
   decline. Notifications are dismissed with `DELETE` and syncable with
   `sync-collection`. The standard `DAV:share-resource` POST (read, read-write,
-  no-access) works on the same invitations. `DAV` advertises
-  `calendarserver-sharing` and `resource-sharing`.
+  no-access) works on the same invitations and answers `204 No Content`
+  (draft-pot-webdav-resource-sharing 4.3.1); `CS:share` keeps its `200`.
+  `DAV` advertises `calendarserver-sharing` and `resource-sharing`.
 
 - **Public links**: the owner of a calendar or address book can turn on a
   read-only link (*Collection → Public link*) that works without a login:
@@ -347,10 +399,23 @@ CalConnect caldavtester suite):
 - **Validation is permissive where the RFCs only say SHOULD.** Some objects
   Apple CalendarServer rejects with `403` (problem `EXDATE` combinations,
   duplicate alarms, …) are accepted; RFC 4791 §5.3.2 only requires rejecting
-  unparseable or wrong-component data. The RFC 5545/6350 MUSTs are enforced:
-  `PRODID`, `FN` and `UID` must be present (`403 valid-calendar-data` /
+  unparseable or wrong-component data. The enforced MUSTs are: `PRODID`,
+  `FN` and `UID` must be present (`403 valid-calendar-data` /
   `valid-address-data`), so a card without a `UID` is rejected on `PUT` — the
   importer still keeps such objects, importing them without index data.
+  Structured vCard values follow the versioned ABNFs: a 3.0 card must carry an
+  `N` property (RFC 2426 profile notes) with 1–5 components and `ADR` with
+  1–7 components (`n-value = 0*4(text-value *("," text-value) ";") text-value`,
+  `adr-value = 0*6(text-value ";") text-value`), while a 4.0 card fixes `N` at
+  exactly five and `ADR` at exactly seven components (RFC 6350 §6.2.2/§6.3.1);
+  violations get `403 valid-address-data`. Scheduling messages posted to the
+  outbox must likewise carry exactly one `PRODID` and one `VERSION:2.0`
+  (RFC 5545 §3.7.3/§3.7.4). **Known limitation:** value-level syntax beyond
+  that is not validated — date/time formats (`BDAY`, `REV`), token values
+  (`CLASS`, `KIND`, `GENDER`), parameter values (`LANGUAGE`, `TYPE`, `PREF`,
+  `PID`), property cardinality beyond `UID` and escaping rules (an unescaped
+  comma in `ORG` or `FN` is accepted, as real clients send it) — so cards
+  violating those RFC 2426/6350 rules are stored instead of rejected.
 - **`sync-collection` (RFC 6578) works on calendar/address book collections
   with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
   a `sync-level` other than `1` gets `400`, a missing one is treated as `1`

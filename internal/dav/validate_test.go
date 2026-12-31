@@ -15,11 +15,14 @@ func TestFoldFor(t *testing.T) {
 		// i;ascii-casemap folds US-ASCII letters only: the Kelvin sign
 		// (U+212A) must not become ASCII "k" (RFC 4790 3.2).
 		{"i;ascii-casemap", "\u212A", "\u212A"},
-		// i;unicode-casemap folds by Unicode case.
-		{"i;unicode-casemap", "\u212A", "k"},
-		{"i;unicode-casemap", "AbC", "abc"},
-		{"default", "AbC", "abc"},
-		{"", "AbC", "abc"},
+		// i;unicode-casemap prepares per RFC 5051: titlecase mapping
+		// then recursive decomposition. The Kelvin sign (U+212A)
+		// compatibility-decomposes to uppercase "K".
+		{"i;unicode-casemap", "\u212A", "K"},
+		{"i;unicode-casemap", "AbC", "ABC"},
+		{"i;unicode-casemap", "\u00C4", "A\u0308"},
+		{"default", "AbC", "ABC"},
+		{"", "AbC", "ABC"},
 	}
 	for _, c := range cases {
 		if got := foldFor(c.collation, c.in); got != c.want {
@@ -92,9 +95,11 @@ func TestValidTimezone(t *testing.T) {
 }
 
 func TestCalFilterValidation(t *testing.T) {
+	// RFC 4791 9.7.3: a param-filter with neither is-not-defined nor
+	// text-match is an existence test on the parameter.
 	bare := propFilter{Name: "ATTENDEE", ParamFilters: []paramFilter{{Name: "CN"}}}
-	if err := bare.validate(); err == nil {
-		t.Error("param-filter without is-not-defined or text-match accepted")
+	if err := bare.validate(); err != nil {
+		t.Errorf("param-filter existence test rejected: %v", err)
 	}
 	both := paramFilter{Name: "CN", TextMatch: &textMatch{}}
 	both.IsNotDefined = &struct{}{}
@@ -113,13 +118,11 @@ func TestCalFilterValidation(t *testing.T) {
 
 func TestCardFilterValidation(t *testing.T) {
 	bad := []cardFilterSpec{
-		{PropFilters: []cardPropFilter{{Name: "FN"}}}, // empty prop-filter
 		{PropFilters: []cardPropFilter{func() cardPropFilter {
 			pf := cardPropFilter{Name: "FN", TextMatches: []cardTextMatch{{}}}
 			pf.IsNotDefined = &struct{}{}
 			return pf
 		}()}},
-		{PropFilters: []cardPropFilter{{Name: "EMAIL", ParamFilters: []cardParamFilter{{Name: "TYPE"}}}}},
 		{PropFilters: []cardPropFilter{{Name: "EMAIL", ParamFilters: []cardParamFilter{func() cardParamFilter {
 			pf := cardParamFilter{Name: "TYPE", TextMatch: &cardTextMatch{}}
 			pf.IsNotDefined = &struct{}{}
@@ -131,9 +134,17 @@ func TestCardFilterValidation(t *testing.T) {
 			t.Errorf("invalid card filter %d accepted", i)
 		}
 	}
-	good := cardFilterSpec{PropFilters: []cardPropFilter{{Name: "FN", TextMatches: []cardTextMatch{{Text: "bob"}}}}}
-	if err := good.validate(); err != nil {
-		t.Errorf("valid card filter rejected: %v", err)
+	// RFC 6352 10.5.1/10.5.2: an empty prop-filter is an existence test
+	// on the property, an empty param-filter on the parameter.
+	good := []cardFilterSpec{
+		{PropFilters: []cardPropFilter{{Name: "FN", TextMatches: []cardTextMatch{{Text: "bob"}}}}},
+		{PropFilters: []cardPropFilter{{Name: "FN"}}},
+		{PropFilters: []cardPropFilter{{Name: "EMAIL", ParamFilters: []cardParamFilter{{Name: "TYPE"}}}}},
+	}
+	for i, f := range good {
+		if err := f.validate(); err != nil {
+			t.Errorf("valid card filter %d rejected: %v", i, err)
+		}
 	}
 }
 

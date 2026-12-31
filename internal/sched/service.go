@@ -263,7 +263,7 @@ func (s *Service) ProcessPut(u store.User, oldData, newData []byte, noReply bool
 		return s.organizerPut(u, old, nw)
 	}
 	if !noReply {
-		s.attendeePut(u, old, nw)
+		return s.attendeePut(u, old, nw)
 	}
 	return nil
 }
@@ -296,9 +296,21 @@ func (s *Service) organizerPut(u store.User, old, nw *schedObject) []byte {
 	for _, a := range oldAddrs {
 		invited[a] = true
 	}
+	// SCHEDULE-FORCE-SEND on an ATTENDEE property (RFC 6638 7.2): REQUEST
+	// forces a new invitation even when the change is not significant; any
+	// other value is ignored and reported back with status 2.3.
+	force := map[string]string{}
+	for _, c := range nw.comps {
+		for i := range c.Props[ical.PropAttendee] {
+			p := &c.Props[ical.PropAttendee][i]
+			if v := strings.ToUpper(p.Params.Get("SCHEDULE-FORCE-SEND")); v != "" {
+				force[normAddr(p.Value)] = v
+			}
+		}
+	}
 	var notify []string
 	for _, a := range newAddrs {
-		if _, local := s.lookup(a); significant || !invited[a] || local {
+		if _, local := s.lookup(a); force[a] == "REQUEST" || significant || !invited[a] || local {
 			notify = append(notify, a)
 		}
 	}
@@ -314,6 +326,12 @@ func (s *Service) organizerPut(u store.User, old, nw *schedObject) []byte {
 		}
 		for _, a := range notify {
 			status[a] = s.deliver(orgAddr, a, "REQUEST", req)
+		}
+	}
+	for a, v := range force {
+		if v != "REQUEST" {
+			// An unrecognized force-send value is ignored but reported.
+			status[a] = StatusIgnoredParam
 		}
 	}
 	if old != nil {
@@ -343,6 +361,12 @@ func (s *Service) organizerPut(u store.User, old, nw *schedObject) []byte {
 				p.Params.Set("SCHEDULE-STATUS", st)
 				changed = true
 			}
+			// RFC 6638 7.2: the server removes SCHEDULE-FORCE-SEND from the
+			// stored resource once it has acted on it.
+			if p.Params.Get("SCHEDULE-FORCE-SEND") != "" {
+				p.Params.Del("SCHEDULE-FORCE-SEND")
+				changed = true
+			}
 		}
 	}
 	if !changed {
@@ -367,11 +391,46 @@ func (s *Service) cancelCalendar(o *schedObject) *ical.Calendar {
 	return cancel
 }
 
-func (s *Service) attendeePut(u store.User, old, nw *schedObject) {
+// declineInstance builds the component a REPLY uses to decline the
+// recurrence instance starting at t: RFC 6638 3.2.2.1 has the server report
+// an Attendee's added EXDATE to the Organizer as a declined instance.
+func declineInstance(c *ical.Component, t time.Time) *ical.Component {
+	o := cloneComp(c)
+	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates} {
+		o.Props.Del(name)
+	}
+	setProp(o, newProp(ical.PropRecurrenceID, utc(t)))
+	if sp := o.Props.Get(ical.PropDateTimeStart); sp != nil {
+		if start, err := sp.DateTime(time.UTC); err == nil {
+			d := time.Duration(0)
+			if ep := o.Props.Get(ical.PropDateTimeEnd); ep != nil {
+				if end, err2 := ep.DateTime(time.UTC); err2 == nil {
+					d = end.Sub(start)
+				}
+			}
+			setProp(o, newProp(ical.PropDateTimeStart, utc(t)))
+			if d != 0 {
+				setProp(o, newProp(ical.PropDateTimeEnd, utc(t.Add(d))))
+			} else {
+				o.Props.Del(ical.PropDateTimeEnd)
+			}
+		}
+	}
+	return o
+}
+
+// attendeePut processes an Attendee's direct edit of their copy and returns
+// replacement data when the stored copy must be rewritten (to strip a
+// consumed SCHEDULE-FORCE-SEND or record its status), else nil.
+func (s *Service) attendeePut(u store.User, old, nw *schedObject) []byte {
 	isMe := func(a string) bool { return s.isUser(a, u) }
 	if !scheduleAgentServer(nw.organizer) {
-		return
+		return nil
 	}
+	// SCHEDULE-FORCE-SEND on the ORGANIZER property (RFC 6638 7.2): REPLY
+	// forces a reply even when no answer changed; any other value is
+	// ignored and reported back with status 2.3.
+	force := strings.ToUpper(nw.organizer.Params.Get("SCHEDULE-FORCE-SEND"))
 	oldState := map[string]string{}
 	if old != nil {
 		for _, c := range old.comps {
@@ -390,15 +449,87 @@ func (s *Service) attendeePut(u store.User, old, nw *schedObject) {
 			changed = append(changed, c)
 		}
 	}
-	if len(changed) == 0 {
-		return
+	// An Attendee adding an EXDATE declines that recurrence instance
+	// (RFC 6638 3.2.2.1), which the server reports with a REPLY.
+	var declined []*ical.Component
+	if old != nil {
+		byRid := map[string]*ical.Component{}
+		for _, c := range old.comps {
+			byRid[ridKey(c)] = c
+		}
+		for _, c := range nw.comps {
+			oc := byRid[ridKey(c)]
+			if oc == nil {
+				continue
+			}
+			seen := map[int64]bool{}
+			for _, p := range oc.Props.Values(ical.PropExceptionDates) {
+				if t, err := p.DateTime(time.UTC); err == nil {
+					seen[t.Unix()] = true
+				}
+			}
+			for _, p := range c.Props.Values(ical.PropExceptionDates) {
+				t, err := p.DateTime(time.UTC)
+				if err != nil || seen[t.Unix()] {
+					continue
+				}
+				declined = append(declined, declineInstance(c, t))
+			}
+		}
 	}
-	s.sendReply(u, nw, changed, "")
+	status := ""
+	if len(changed) > 0 {
+		status = s.sendReply(u, nw, changed, "")
+	}
+	if len(declined) > 0 {
+		st := s.sendReply(u, nw, declined, "DECLINED")
+		if status == "" {
+			status = st
+		}
+	}
+	if force == "REPLY" && status == "" {
+		var all []*ical.Component
+		for _, c := range nw.comps {
+			if _, ok := partstat(c, isMe); ok {
+				all = append(all, c)
+			}
+		}
+		if len(all) > 0 {
+			status = s.sendReply(u, nw, all, "")
+		}
+	}
+	if force == "" {
+		return nil
+	}
+	// Rewrite the stored copy: the force-send parameter is consumed, and an
+	// unrecognized value is reported with status 2.3 (RFC 6638 7.2/7.3).
+	if force != "REPLY" {
+		status = StatusIgnoredParam
+	}
+	changed2 := false
+	for _, c := range nw.comps {
+		for i := range c.Props[ical.PropOrganizer] {
+			p := &c.Props[ical.PropOrganizer][i]
+			if p.Params.Get("SCHEDULE-FORCE-SEND") != "" {
+				p.Params.Del("SCHEDULE-FORCE-SEND")
+				changed2 = true
+			}
+			if status != "" && p.Params.Get("SCHEDULE-STATUS") != status {
+				p.Params.Set("SCHEDULE-STATUS", status)
+				changed2 = true
+			}
+		}
+	}
+	if !changed2 {
+		return nil
+	}
+	return encode(nw.cal)
 }
 
 // sendReply sends a METHOD:REPLY for comps to the organizer. A non-empty
-// forced overrides the PARTSTAT.
-func (s *Service) sendReply(u store.User, o *schedObject, comps []*ical.Component, forced string) {
+// forced overrides the PARTSTAT. It returns the delivery status code, or ""
+// when no reply could be addressed.
+func (s *Service) sendReply(u store.User, o *schedObject, comps []*ical.Component, forced string) string {
 	reply := newCalendar("REPLY")
 	var from string
 	for _, c := range comps {
@@ -436,9 +567,9 @@ func (s *Service) sendReply(u store.User, o *schedObject, comps []*ical.Componen
 		reply.Children = append(reply.Children, rc)
 	}
 	if from == "" {
-		return
+		return ""
 	}
-	s.deliver(from, normAddr(o.organizer.Value), "REPLY", reply)
+	return s.deliver(from, normAddr(o.organizer.Value), "REPLY", reply)
 }
 
 // ProcessDelete runs implicit scheduling after u deleted a calendar object.
@@ -478,21 +609,22 @@ func (s *Service) ProcessDelete(u store.User, oldData []byte, noReply bool) {
 
 // Request-status codes (RFC 5546 3.6 / RFC 6638 3.2.9).
 const (
-	StatusSent        = "1.1"
-	StatusDelivered   = "1.2"
-	StatusSuccess     = "2.0"
-	StatusInvalidUser = "3.7"
-	StatusNoAuthority = "3.8"
-	StatusUnavailable = "5.1"
-	StatusNoScheduler = "5.3"
+	StatusSent         = "1.1"
+	StatusDelivered    = "1.2"
+	StatusSuccess      = "2.0"
+	StatusIgnoredParam = "2.3" // success, invalid property parameter ignored
+	StatusInvalidUser  = "3.7"
+	StatusNoAuthority  = "3.8"
+	StatusUnavailable  = "5.1"
+	StatusNoScheduler  = "5.3"
 )
 
 // StatusText gives the description that accompanies a status code in
 // schedule-response elements.
 var StatusText = map[string]string{
 	StatusSent: "Sent", StatusDelivered: "Delivered", StatusSuccess: "Success",
-	StatusInvalidUser: "Invalid Calendar User", StatusNoAuthority: "No authority", StatusUnavailable: "Service unavailable",
-	StatusNoScheduler: "No scheduling support for user",
+	StatusInvalidUser: "Calendar user address not recognized", StatusNoAuthority: "No authority", StatusUnavailable: "Service unavailable",
+	StatusNoScheduler: "Scheduling with this recipient is not allowed",
 }
 
 // Deliver sends an iTIP message and returns the request-status code.
@@ -504,8 +636,32 @@ func (s *Service) Deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 // another organizer.
 var errNotOrganizer = errors.New("sched: sender is not the organizer of the recipient's copy")
 
+// stripSchedulingParams returns a copy of itip without the scheduling
+// parameters that RFC 6638 keeps out of delivered messages: SCHEDULE-AGENT
+// must never appear in a scheduling message (7.1), and SCHEDULE-STATUS /
+// SCHEDULE-FORCE-SEND are local to the stored resource (7.2/7.3).
+func stripSchedulingParams(itip *ical.Calendar) *ical.Calendar {
+	out := &ical.Calendar{Component: cloneComp(itip.Component)}
+	var strip func(c *ical.Component)
+	strip = func(c *ical.Component) {
+		for name, props := range c.Props {
+			for i := range props {
+				props[i].Params.Del("SCHEDULE-AGENT")
+				props[i].Params.Del("SCHEDULE-STATUS")
+				props[i].Params.Del("SCHEDULE-FORCE-SEND")
+			}
+			c.Props[name] = props
+		}
+		for _, ch := range c.Children {
+			strip(ch)
+		}
+	}
+	strip(out.Component)
+	return out
+}
+
 func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) string {
-	itip = s.forRecipient(fromAddr, toAddr, method, itip)
+	itip = s.forRecipient(fromAddr, toAddr, method, stripSchedulingParams(itip))
 	if to, ok := s.lookup(toAddr); ok {
 		if err := s.deliverLocal(to, fromAddr, method, itip); errors.Is(err, errNotOrganizer) {
 			slog.Warn("scheduling message refused: sender is not the organizer", "from", fromAddr, "to", toAddr, "method", method)
@@ -518,7 +674,11 @@ func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 	}
 	if strings.HasPrefix(toAddr, "mailto:") {
 		if s.Mail == nil {
-			return StatusNoScheduler
+			// RFC 6638 3.2.9: 3.7 is "the server did not recognize the
+			// calendar user address as a valid calendar user"; 5.3 is
+			// reserved for policy rejections ("scheduling with that
+			// recipient is not allowed").
+			return StatusInvalidUser
 		}
 		if !s.mailAllowed(fromAddr) {
 			slog.Warn("iMIP delivery refused: sender over the hourly email limit", "from", fromAddr, "to", toAddr)
@@ -559,9 +719,15 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 	if err != nil {
 		return err
 	}
+	// Every delivery is stored as a new inbox message: earlier messages are
+	// the record of what was sent and must not be overwritten.
+	tag, err := NewScheduleTag()
+	if err != nil {
+		return err
+	}
 	sum := sha1.Sum([]byte(uid + "|" + fromAddr))
 	data := encode(itip)
-	if err := s.putRaw(inbox, "itip-"+hex.EncodeToString(sum[:10])+".ics", uid, comps[0].Name, data); err != nil {
+	if err := s.putRaw(inbox, "itip-"+hex.EncodeToString(sum[:10])+"-"+tag+".ics", uid, comps[0].Name, data); err != nil {
 		return err
 	}
 	_, _, ferr := s.Store.FindByUID(to.ID, uid)

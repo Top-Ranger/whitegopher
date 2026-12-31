@@ -16,16 +16,27 @@ import (
 // DAV:prop (RFC 4791 9.6): which components and properties to return, and
 // whether to expand or limit recurrences.
 type calDataSpec struct {
-	comp   *compSpec
-	expand *timeSpan
-	limit  *timeSpan
+	comp          *compSpec
+	expand        *timeSpan
+	limit         *timeSpan
+	limitFreeBusy *timeSpan
 }
+
+// Typed calendar-data spec errors: errBadCalDataSpan maps to the
+// valid-filter precondition in calendar-query (RFC 4791 7.8, 9.6.5-9.6.7),
+// while an element outside the calendar-data content model is a plain
+// bad request.
+var (
+	errBadCalDataSpan         = errors.New("calendar-data: bad expand/limit span")
+	errUnexpectedCalDataChild = errors.New("calendar-data: unexpected child element")
+)
 
 type compSpec struct {
 	name     string
 	allProp  bool
 	allComp  bool
 	props    map[string]bool
+	novalue  map[string]bool
 	children []*compSpec
 }
 
@@ -36,7 +47,8 @@ type compXML struct {
 	AllProp *struct{} `xml:"urn:ietf:params:xml:ns:caldav allprop"`
 	AllComp *struct{} `xml:"urn:ietf:params:xml:ns:caldav allcomp"`
 	Props   []struct {
-		Name string `xml:"name,attr"`
+		Name    string `xml:"name,attr"`
+		Novalue string `xml:"novalue,attr"`
 	} `xml:"urn:ietf:params:xml:ns:caldav prop"`
 	Comps []compXML `xml:"urn:ietf:params:xml:ns:caldav comp"`
 }
@@ -48,10 +60,10 @@ type spanXML struct {
 
 // newCalData builds the spec from the children of a calendar-data element.
 // It returns nil when there is nothing to apply (the whole object is wanted).
-// Invalid expand/limit-recurrence-set attributes (RFC 4791 9.6.5/9.6.6: UTC
-// date-times, end after start) or a top-level comp other than VCALENDAR are
-// rejected.
-func newCalData(comp *compXML, expand, limit *spanXML) (*calDataSpec, error) {
+// Invalid expand/limit-recurrence-set/limit-freebusy-set attributes (RFC
+// 4791 9.6.5-9.6.7: both UTC date-times required, end after start) yield
+// errBadCalDataSpan; a top-level comp other than VCALENDAR is rejected.
+func newCalData(comp *compXML, expand, limit, limitFreeBusy *spanXML) (*calDataSpec, error) {
 	spec := &calDataSpec{}
 	var err error
 	if expand != nil {
@@ -64,25 +76,43 @@ func newCalData(comp *compXML, expand, limit *spanXML) (*calDataSpec, error) {
 			return nil, err
 		}
 	}
+	if limitFreeBusy != nil {
+		if spec.limitFreeBusy, err = limitFreeBusy.span(); err != nil {
+			return nil, err
+		}
+	}
 	if comp != nil {
 		if !strings.EqualFold(comp.Name, ical.CompCalendar) {
 			return nil, errors.New("calendar-data: top-level comp must be VCALENDAR")
 		}
 		spec.comp = comp.spec()
 	}
-	if spec.comp == nil && spec.expand == nil && spec.limit == nil {
+	if spec.comp == nil && spec.expand == nil && spec.limit == nil && spec.limitFreeBusy == nil {
 		return nil, nil
 	}
 	return spec, nil
 }
 
 func (c compXML) spec() *compSpec {
-	s := &compSpec{name: strings.ToUpper(c.Name), allProp: c.AllProp != nil, allComp: c.AllComp != nil, props: map[string]bool{}}
+	s := &compSpec{name: strings.ToUpper(c.Name), allProp: c.AllProp != nil, allComp: c.AllComp != nil, props: map[string]bool{}, novalue: map[string]bool{}}
 	for _, p := range c.Props {
-		s.props[strings.ToUpper(p.Name)] = true
+		n := strings.ToUpper(p.Name)
+		s.props[n] = true
+		// RFC 4791 9.6.4: novalue="yes" returns the property name and
+		// parameters with a trailing ":" but without the value.
+		if strings.EqualFold(p.Novalue, "yes") {
+			s.novalue[n] = true
+		}
 	}
 	for _, ch := range c.Comps {
 		s.children = append(s.children, ch.spec())
+	}
+	// A comp with no allprop, prop, allcomp or comp children returns the
+	// component with all of its properties (RFC 4791 9.6.1 leaves the
+	// empty form undefined; returning the properties is the useful
+	// reading and matches common implementations).
+	if !s.allProp && !s.allComp && len(s.props) == 0 && len(s.children) == 0 {
+		s.allProp = true
 	}
 	return s
 }
@@ -91,10 +121,10 @@ func (x *spanXML) span() (*timeSpan, error) {
 	start, err1 := time.Parse("20060102T150405Z", x.Start)
 	end, err2 := time.Parse("20060102T150405Z", x.End)
 	if err1 != nil || err2 != nil {
-		return nil, errors.New("expand/limit-recurrence-set need UTC date-times")
+		return nil, errBadCalDataSpan
 	}
 	if !end.After(start) {
-		return nil, errors.New("expand/limit-recurrence-set: end must be after start")
+		return nil, errBadCalDataSpan
 	}
 	return &timeSpan{start, end}, nil
 }
@@ -118,6 +148,9 @@ func (spec *calDataSpec) render(data []byte) []byte {
 	case spec.limit != nil:
 		limitRecurrences(cal, *spec.limit)
 	}
+	if spec.limitFreeBusy != nil {
+		limitFreeBusySet(cal, *spec.limitFreeBusy)
+	}
 	if spec.comp != nil {
 		if spec.comp.name != ical.CompCalendar {
 			return data
@@ -132,7 +165,12 @@ func (s *compSpec) filter(c *ical.Component) *ical.Component {
 	out := ical.NewComponent(c.Name)
 	for name, props := range c.Props {
 		if s.allProp || s.props[strings.ToUpper(name)] {
-			out.Props[name] = append([]ical.Prop(nil), props...)
+			for _, p := range props {
+				if s.novalue[strings.ToUpper(name)] {
+					p.Value = ""
+				}
+				out.Props[name] = append(out.Props[name], p)
+			}
 		}
 	}
 	for _, ch := range c.Children {
@@ -148,6 +186,33 @@ func (s *compSpec) filter(c *ical.Component) *ical.Component {
 		}
 	}
 	return out
+}
+
+// limitFreeBusySet keeps only the FREEBUSY periods overlapping the span
+// (RFC 4791 9.6.7): comma-separated period lists are split, tested
+// individually and re-joined; properties left without periods are removed.
+func limitFreeBusySet(cal *ical.Calendar, sp timeSpan) {
+	for _, c := range cal.Children {
+		if c.Name != ical.CompFreeBusy {
+			continue
+		}
+		props := c.Props.Values(ical.PropFreeBusy)
+		c.Props.Del(ical.PropFreeBusy)
+		for _, p := range props {
+			var kept []string
+			for _, period := range strings.Split(p.Value, ",") {
+				period = strings.TrimSpace(period)
+				if s, e, ok := index.ParsePeriod(period); ok && overlapsSpan(s, e, sp.start, sp.end) {
+					kept = append(kept, period)
+				}
+			}
+			if len(kept) > 0 {
+				np := p
+				np.Value = strings.Join(kept, ",")
+				c.Props[ical.PropFreeBusy] = append(c.Props[ical.PropFreeBusy], np)
+			}
+		}
+	}
 }
 
 // limitRecurrences keeps the master of each series but only the overrides

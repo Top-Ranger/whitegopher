@@ -101,7 +101,7 @@ func TestInvitationLifecycle(t *testing.T) {
 	}
 	_, got, _ := a.req("GET", path, "")
 	got = unfold(got)
-	has(t, got, "SCHEDULE-STATUS=1.2:mailto:bob@example.com", "SCHEDULE-STATUS=5.3:mailto:carol@external.org")
+	has(t, got, "SCHEDULE-STATUS=1.2:mailto:bob@example.com", "SCHEDULE-STATUS=3.7:mailto:carol@external.org")
 
 	// Bob's inbox holds the REQUEST and his default calendar the event.
 	st, body, _ = b.req("PROPFIND", "/dav/calendars/bob/inbox/", `<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`, "Depth", "1")
@@ -135,6 +135,7 @@ func TestInvitationLifecycle(t *testing.T) {
 
 	// Alice reschedules (SEQUENCE bump): Bob's copy follows and asks again.
 	moved := strings.Replace(invite("meet", "Planning v2", "1", "", bobAtt, carolAtt), "DTSTART:20260310T100000Z", "DTSTART:20260311T100000Z", 1)
+	moved = strings.Replace(moved, "DTEND:20260310T110000Z", "DTEND:20260311T110000Z", 1)
 	st, body, _ = a.req("PUT", path, moved)
 	expect(t, st, 204, body)
 	_, mine, _ = b.req("GET", "/dav/calendars/bob/bobcal/meet.ics", "")
@@ -150,8 +151,24 @@ func TestInvitationLifecycle(t *testing.T) {
 	expect(t, st, 204, body)
 	_, mine, _ = b.req("GET", "/dav/calendars/bob/bobcal/meet.ics", "")
 	has(t, unfold(mine), "STATUS:CANCELLED")
+	// The cancel arrives as a new inbox message; earlier messages are kept.
+	st, body, _ = b.req("PROPFIND", "/dav/calendars/bob/inbox/", `<propfind xmlns="DAV:"><prop><getetag/></prop></propfind>`, "Depth", "1")
+	expect(t, st, 207, body)
+	cancelFound := false
+	for _, h := range hrefs(body) {
+		if !strings.HasSuffix(h, ".ics") {
+			continue
+		}
+		_, item, _ = b.req("GET", h, "")
+		if strings.Contains(item, "METHOD:CANCEL") {
+			cancelFound = true
+		}
+	}
+	if !cancelFound {
+		t.Fatal("no CANCEL message in bob's inbox")
+	}
 	_, item, _ = b.req("GET", inboxItem, "")
-	has(t, item, "METHOD:CANCEL")
+	has(t, item, "METHOD:REQUEST")
 }
 
 func TestAttendeeDeclinesByDeleting(t *testing.T) {
@@ -220,7 +237,7 @@ func TestFreeBusy(t *testing.T) {
 	expect(t, st, 200, body)
 	body = unfold(body)
 	has(t, body, "schedule-response", "<D:href>mailto:alice@example.com</D:href>", "2.0;Success", "METHOD:REPLY",
-		"FREEBUSY;FBTYPE=BUSY:20260310T100000Z/20260310T120000Z", "5.3;No scheduling support", "ATTENDEE:mailto:alice@example.com")
+		"FREEBUSY;FBTYPE=BUSY:20260310T100000Z/20260310T120000Z", "3.7;Calendar user address not recognized", "ATTENDEE:mailto:alice@example.com")
 
 	// Bob cannot ask on someone else's behalf.
 	forged := strings.Replace(req, "ORGANIZER:mailto:bob@example.com", "ORGANIZER:mailto:alice@example.com", 1)
@@ -265,10 +282,11 @@ func TestOutboxMethodWhitelist(t *testing.T) {
 	e := newSchedEnv(t, nil)
 	a := e.alice
 	base := invite("m1", "Method", "0", "", bobAtt)
-	// A METHOD outside the iTIP set, with an embedded CR, is refused.
+	// A METHOD outside the iTIP set, with an embedded CR, is refused with
+	// 400 valid-scheduling-message (RFC 6638 5.1).
 	forged := strings.Replace(base, "VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:REQUEST\rBcc:evil@example.org\r\n", 1)
 	st, body, _ := a.req("POST", "/dav/calendars/alice/outbox/", forged, "Content-Type", "text/calendar")
-	expect(t, st, 403, body)
+	expect(t, st, 400, body)
 	has(t, body, "valid-scheduling-message")
 	// A genuine iTIP method other than REQUEST is still accepted.
 	counter := strings.Replace(base, "VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:COUNTER\r\n", 1)
@@ -294,10 +312,12 @@ func TestSchedulingDiscovery(t *testing.T) {
 	expect(t, st, 207, body)
 	has(t, body, "/dav/calendars/bob/inbox/", "/dav/calendars/bob/outbox/", "schedule-inbox", "schedule-outbox")
 
-	// The inbox advertises its default calendar and lets it be changed.
+	// The inbox publishes the default calendar only once one is explicitly
+	// chosen (RFC 6638 9.2), and lets it be changed.
 	pf := `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:schedule-default-calendar-URL/></prop></propfind>`
 	_, body, _ = b.req("PROPFIND", "/dav/calendars/bob/inbox/", pf, "Depth", "0")
-	has(t, body, "/dav/calendars/bob/bobcal/")
+	lacks(t, body, "/dav/calendars/bob/bobcal/")
+	has(t, body, "404")
 	st, body, _ = b.req("MKCALENDAR", "/dav/calendars/bob/second/", "")
 	expect(t, st, 201, body)
 	set := func(href string) (int, string) {
@@ -310,8 +330,10 @@ func TestSchedulingDiscovery(t *testing.T) {
 	has(t, body, "200 OK")
 	_, body, _ = b.req("PROPFIND", "/dav/calendars/bob/inbox/", pf, "Depth", "0")
 	has(t, body, "/dav/calendars/bob/second/")
+	// An href that is not a valid calendar collection fails with 403
+	// valid-schedule-default-calendar-URL (RFC 6638 9.2).
 	_, body = set("/dav/calendars/bob/nonexistent/")
-	has(t, body, "409")
+	has(t, body, "403", "valid-schedule-default-calendar-URL")
 	// New invitations now land in the chosen calendar.
 	e.alice.req("PUT", "/dav/calendars/alice/main/n.ics", invite("n", "New", "0", "", bobAtt))
 	st, body, _ = b.req("GET", "/dav/calendars/bob/second/n.ics", "")
