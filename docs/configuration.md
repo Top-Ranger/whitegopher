@@ -13,7 +13,7 @@ whitegopher [-config FILE] <command>
 | `serve` | run the server |
 | `imip-receive [-no-auth-check] [FILE]` | process one iMIP email (replies and invitations) from FILE or stdin |
 | `version` (or `-version`) | print the version and exit; needs no config or database |
-| `useradd [-admin] [-email ADDRESS] NAME` | create a user; prompts for the password (hidden, twice), or reads one line from stdin when piped; at least 8 characters |
+| `useradd [-admin] [-email ADDRESS] [-cheap-argon] NAME` | create a user; prompts for the password (hidden, twice), or reads one line from stdin when piped; at least 8 characters. `-cheap-argon` hashes the password with the minimal argon2id parameters (m=8, t=1, p=1) so logins verify in microseconds — for disposable test accounts (CI runners, local conformance runs) only, never for real users |
 | `import [-dry-run] [-max-decompressed-mib N] DIR|FILE.zip` | import a tree or ZIP archive in the [data format](data-format.md); ZIP decompressed data is limited to 1 GiB by default |
 | `export [-o FILE] [-with-secrets] USER [USER...]` | export one or more users' data as a ZIP (`<user>-export.zip` for one user, `whitegopher-export.zip` for several, `-o -` for stdout) in the [data format](data-format.md); `-with-secrets` is CLI-only, for server-to-server transfers |
 | `list-users` | list all users (username, email, admin, two-factor) |

@@ -37,6 +37,18 @@ const (
 	argonKeyLen  = 32
 )
 
+// Cheap argon2id parameters for throwaway test accounts (CI runners,
+// local conformance runs): the smallest memory, time and lane counts the
+// format allows. Every DAV request authenticates, so the default cost
+// dominates a conformance run; these parameters make verification cost
+// microseconds instead. Accounts hashed this way protect nothing and must
+// never be created outside disposable environments.
+const (
+	cheapArgonTime    = 1
+	cheapArgonMemory  = 8 // KiB; argon2 requires at least 8 per lane
+	cheapArgonThreads = 1
+)
+
 // Upper bounds for the parameters of a stored argon2id PHC string. Hashes
 // are written by the server with the fixed parameters above, but a crafted
 // hash (e.g. from an import) must not make verification panic or allocate
@@ -52,12 +64,22 @@ const (
 
 // HashPassword returns an argon2id PHC string.
 func HashPassword(password string) (string, error) {
+	return hashPassword(password, argonTime, argonMemory, argonThreads)
+}
+
+// HashPasswordCheap returns an argon2id PHC string with the cheap
+// parameters above, for disposable test accounts only.
+func HashPasswordCheap(password string) (string, error) {
+	return hashPassword(password, cheapArgonTime, cheapArgonMemory, cheapArgonThreads)
+}
+
+func hashPassword(password string, time, memory uint32, threads uint8) (string, error) {
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
-	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", argonMemory, argonTime, argonThreads,
+	key := argon2.IDKey([]byte(password), salt, time, memory, threads, argonKeyLen)
+	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", memory, time, threads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 

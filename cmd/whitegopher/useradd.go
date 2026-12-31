@@ -18,11 +18,12 @@ func useradd(cfg config.Config, st *store.Store, args []string) error {
 	fs := flag.NewFlagSet("useradd", flag.ContinueOnError)
 	admin := fs.Bool("admin", false, "make the user an administrator")
 	email := fs.String("email", "", "email address (used to match invitation attendees)")
+	cheap := fs.Bool("cheap-argon", false, "hash the password with minimal argon2id parameters (m=8,t=1,p=1); for disposable test accounts such as CI runners only, never for real users")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: useradd [-admin] [-email ADDRESS] NAME (password is prompted for, or read from stdin)")
+		return fmt.Errorf("usage: useradd [-admin] [-email ADDRESS] [-cheap-argon] NAME (password is prompted for, or read from stdin)")
 	}
 	name := fs.Arg(0)
 	if !auth.ValidUsername(name) {
@@ -32,7 +33,11 @@ func useradd(cfg config.Config, st *store.Store, args []string) error {
 	if err != nil {
 		return err
 	}
-	hash, err := auth.HashPassword(pw)
+	hashFn := auth.HashPassword
+	if *cheap {
+		hashFn = auth.HashPasswordCheap
+	}
+	hash, err := hashFn(pw)
 	if err != nil {
 		return err
 	}

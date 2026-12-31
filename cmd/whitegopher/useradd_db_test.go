@@ -1,9 +1,11 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/Top-Ranger/whitegopher/internal/auth"
 	"github.com/Top-Ranger/whitegopher/internal/config"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 	"github.com/Top-Ranger/whitegopher/internal/storetest"
@@ -44,5 +46,58 @@ func TestUseraddAdminFlagNoName(t *testing.T) {
 	err := useradd(config.Default(), st, []string{"-admin"})
 	if err == nil {
 		t.Fatal("expected error (no name arg)")
+	}
+}
+
+func TestUseraddCheapArgon(t *testing.T) {
+	st := storetest.New(t)
+	oldStdin := os.Stdin
+	r, w, _ := os.Pipe()
+	os.Stdin = r
+	defer func() { os.Stdin = oldStdin }()
+	go func() {
+		w.WriteString("ci-test-pass-123\n")
+		w.Close()
+	}()
+
+	if err := useradd(config.Default(), st, []string{"-cheap-argon", "ciuser"}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.UserByName("ciuser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(u.PasswordHash, "$argon2id$v=19$m=8,t=1,p=1$") {
+		t.Fatalf("unexpected hash %q", u.PasswordHash)
+	}
+	a := &auth.Authenticator{Store: st}
+	if _, ok := a.Verify("ciuser", "ci-test-pass-123"); !ok {
+		t.Fatal("cheap hash does not verify")
+	}
+	if _, ok := a.Verify("ciuser", "wrong-password"); ok {
+		t.Fatal("wrong password accepted")
+	}
+}
+
+func TestUseraddDefaultArgonUnchanged(t *testing.T) {
+	st := storetest.New(t)
+	oldStdin := os.Stdin
+	r, w, _ := os.Pipe()
+	os.Stdin = r
+	defer func() { os.Stdin = oldStdin }()
+	go func() {
+		w.WriteString("ci-test-pass-123\n")
+		w.Close()
+	}()
+
+	if err := useradd(config.Default(), st, []string{"plainuser"}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.UserByName("plainuser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(u.PasswordHash, "$argon2id$v=19$m=65536,t=2,p=2$") {
+		t.Fatalf("default parameters changed: %q", u.PasswordHash)
 	}
 }
