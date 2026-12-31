@@ -321,3 +321,306 @@ func TestCardConversionRefusal(t *testing.T) {
 	has(t, b, "supported-address-data-conversion")
 	lacks(t, b, "BEGIN:VCARD")
 }
+
+func TestCardFilterEmptyAndGroupSelectors(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCOL", "/dav/addressbooks/alice/cf/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	card := func(uid, fn string, extra ...string) string {
+		lines := []string{"BEGIN:VCARD", "VERSION:3.0", "UID:" + uid, "FN:" + fn, "N:;" + fn + ";;;"}
+		lines = append(lines, extra...)
+		lines = append(lines, "END:VCARD")
+		return strings.Join(lines, "\r\n") + "\r\n"
+	}
+	c.req("PUT", "/dav/addressbooks/alice/cf/a.vcf", card("cfa", "Alpha", "EMAIL;TYPE=HOME:a@x.example", "TEL;TYPE=WORK:+111", "X-ABC.TEL;TYPE=WORK:+999", "NICKNAME:Al"))
+	c.req("PUT", "/dav/addressbooks/alice/cf/b.vcf", card("cfb", "Beta", "EMAIL;TYPE=WORK:b@x.example", "TEL;TYPE=HOME:+222"))
+	c.req("PUT", "/dav/addressbooks/alice/cf/g.vcf", card("cfg", "Gamma", "TEL:+333", "X-ABC.TEL;TYPE=HOME:+888"))
+
+	query := func(filter string) (int, string) {
+		body := `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop>` + filter + `</a:addressbook-query>`
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/cf/", body, "Depth", "1")
+		return st, b
+	}
+	// RFC 6352 10.5.1: an empty prop-filter matches when the named
+	// property exists.
+	st, b := query(`<a:filter><a:prop-filter name="EMAIL"/></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf", "b.vcf")
+	lacks(t, b, "g.vcf")
+	st, b = query(`<a:filter><a:prop-filter name="NICKNAME"/></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf")
+	lacks(t, b, "b.vcf", "g.vcf")
+	// RFC 6352 10.5.2: an empty param-filter matches when the named
+	// parameter exists.
+	st, b = query(`<a:filter><a:prop-filter name="EMAIL"><a:param-filter name="TYPE"/></a:prop-filter></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf", "b.vcf")
+	lacks(t, b, "g.vcf")
+	// test="allof" on the top-level filter is valid (RFC 6352 10.5).
+	st, b = query(`<a:filter test="allof"><a:prop-filter name="FN"><a:text-match>Alpha</a:text-match></a:prop-filter><a:prop-filter name="EMAIL"/></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf")
+	lacks(t, b, "b.vcf", "g.vcf")
+	// RFC 6352 10.5.1: a name without a group prefix matches properties
+	// with any group prefix.
+	st, b = query(`<a:filter><a:prop-filter name="TEL"/></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf", "b.vcf", "g.vcf")
+	// A name with a group prefix matches exactly that group and name.
+	st, b = query(`<a:filter><a:prop-filter name="X-ABC.TEL"/></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf", "g.vcf")
+	lacks(t, b, "b.vcf")
+	st, b = query(`<a:filter><a:prop-filter name="X-ABC.TEL"><a:is-not-defined/></a:prop-filter></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "b.vcf")
+	lacks(t, b, "a.vcf", "g.vcf")
+	// Group prefixes compare case-insensitively.
+	st, b = query(`<a:filter><a:prop-filter name="x-abc.tel"/></a:filter>`)
+	expect(t, st, 207, b)
+	has(t, b, "a.vcf", "g.vcf")
+	lacks(t, b, "b.vcf")
+}
+
+func TestCalendarTimezonePrecondition(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/tz/", "")
+	valid := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VTIMEZONE\r\nTZID:TestZone\r\nBEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+	patch := func(value string) (int, string) {
+		body := `<d:propertyupdate xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><c:calendar-timezone>` + value + `</c:calendar-timezone></d:prop></d:set></d:propertyupdate>`
+		st, b, _ := c.req("PROPPATCH", "/dav/calendars/alice/tz/", body)
+		return st, b
+	}
+	// A valid timezone is stored.
+	st, b := patch(valid)
+	expect(t, st, 207, b)
+	has(t, b, "HTTP/1.1 200")
+	// RFC 4791 5.3.2.1: an invalid calendar-timezone fails the
+	// valid-calendar-data precondition and changes nothing.
+	for _, bad := range []string{"", "not an iCalendar object", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nEND:VCALENDAR\r\n"} {
+		st, b = patch(bad)
+		expect(t, st, 207, b)
+		has(t, b, "valid-calendar-data")
+		lacks(t, b, "HTTP/1.1 200")
+	}
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/tz/", `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:calendar-timezone/></prop></propfind>`, "Depth", "0")
+	expect(t, st, 207, b)
+	has(t, b, "TestZone")
+	// MKCALENDAR with an invalid timezone fails the same precondition
+	// and creates nothing.
+	mkbody := func(value string) string {
+		return `<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><c:calendar-timezone>` + value + `</c:calendar-timezone></d:prop></d:set></c:mkcalendar>`
+	}
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/tzbad/", mkbody("not an iCalendar object"))
+	expect(t, st, 207, b)
+	has(t, b, "valid-calendar-data")
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/tzbad/", `<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`, "Depth", "0")
+	expect(t, st, 404, b)
+	// MKCALENDAR with a valid timezone creates the collection.
+	st, b, _ = c.req("MKCALENDAR", "/dav/calendars/alice/tzok/", mkbody(valid))
+	expect(t, st, 201, b)
+}
+
+func TestCalendarDataNovalueAndEmptyComp(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/cd/", "")
+	event := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:cd1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260601T100000Z\r\nSUMMARY:Selection\r\nX-PROP;X-META=metadata:secret-value\r\nEND:VEVENT\r\nBEGIN:X-EXT\r\nX-CPROP;X-META=cm:component-value\r\nEND:X-EXT\r\nEND:VCALENDAR\r\n"
+	c.req("PUT", "/dav/calendars/alice/cd/e.ics", event, "Content-Type", "text/calendar; charset=utf-8")
+	query := func(data string) (int, string) {
+		body := `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data>` + data + `</c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"/></c:comp-filter></c:filter></c:calendar-query>`
+		st, b, _ := c.req("REPORT", "/dav/calendars/alice/cd/", body, "Depth", "1")
+		return st, b
+	}
+	// RFC 4791 9.6.4: novalue="yes" returns name and parameters with a
+	// trailing colon and no value.
+	st, b := query(`<c:comp name="VCALENDAR"><c:comp name="VEVENT"><c:prop name="X-PROP" novalue="yes"/></c:comp></c:comp>`)
+	expect(t, st, 207, b)
+	has(t, b, "X-PROP;X-META=metadata:")
+	lacks(t, b, "secret-value")
+	// An empty comp returns the component with all its properties.
+	st, b = query(`<c:comp name="VCALENDAR"><c:comp name="X-EXT"/></c:comp>`)
+	expect(t, st, 207, b)
+	has(t, b, "X-CPROP;X-META=cm:component-value")
+	lacks(t, b, "SUMMARY")
+}
+
+func TestAddressDataSelection(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCOL", "/dav/addressbooks/alice/as/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:as1\r\nFN:Selection\r\nN:Selection;;;;\r\nTEL;TYPE=VOICE:+100\r\nX-ABC.TEL;TYPE=WORK:+999\r\nX-PROP;X-META=meta:property-value\r\nX-FOLD;X-META=m:\r\n folded-value\r\nx-abc.X-FOLDED\r\n ;X-META=m2:folded-group-value\r\nEND:VCARD\r\n"
+	c.req("PUT", "/dav/addressbooks/alice/as/c.vcf", card, "Content-Type", "text/vcard; version=3.0")
+	query := func(data string) (int, string) {
+		body := `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><a:address-data>` + data + `</a:address-data></d:prop><a:filter><a:prop-filter name="UID"><a:text-match>as1</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/as/", body, "Depth", "1")
+		return st, b
+	}
+	// RFC 6352 10.4: no prop children returns the resource in its
+	// entirety; allprop does the same.
+	st, b := query(``)
+	expect(t, st, 207, b)
+	has(t, b, "VERSION:3.0", "FN:Selection", "X-PROP;X-META=meta:property-value")
+	st, b = query(`<a:allprop/>`)
+	expect(t, st, 207, b)
+	has(t, b, "VERSION:3.0", "TEL;TYPE=VOICE:+100")
+	// A single selector returns only that property (RFC 6352 10.4.2).
+	st, b = query(`<a:prop name="FN"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "FN:Selection")
+	lacks(t, b, "VERSION:3.0", "UID:as1", "TEL")
+	// Selectors are case-insensitive and duplicates collapse.
+	st, b = query(`<a:prop name="fn"/><a:prop name="FN"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "FN:Selection")
+	lacks(t, b, "TEL")
+	if strings.Count(b, "FN:Selection") != 1 {
+		t.Errorf("duplicate selector duplicated output: %s", b)
+	}
+	// novalue="yes" emits name and parameters with a trailing colon.
+	st, b = query(`<a:prop name="X-PROP" novalue="yes"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "X-PROP;X-META=meta:")
+	lacks(t, b, "property-value")
+	// RFC 6352 10.4.2: a bare name matches any group; a prefixed name
+	// matches exactly that group.
+	st, b = query(`<a:prop name="TEL"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "TEL;TYPE=VOICE:+100", "X-ABC.TEL;TYPE=WORK:+999")
+	st, b = query(`<a:prop name="X-ABC.TEL"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "X-ABC.TEL;TYPE=WORK:+999")
+	lacks(t, b, "TEL;TYPE=VOICE")
+	st, b = query(`<a:prop name="x-abc.tel"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "X-ABC.TEL;TYPE=WORK:+999")
+	// Folded content lines: the group prefix is still honored, a matched
+	// line keeps its folded form, and novalue unfolds to preserve the
+	// parameters while dropping the value.
+	st, b = query(`<a:prop name="X-FOLDED"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "x-abc.X-FOLDED", ";X-META=m2:folded-group-value")
+	st, b = query(`<a:prop name="x-abc.x-folded"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "x-abc.X-FOLDED")
+	st, b = query(`<a:prop name="X-FOLD" novalue="yes"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "X-FOLD;X-META=m:")
+	lacks(t, b, "folded-value")
+	st, b = query(`<a:prop name="X-ABC.X-FOLDED" novalue="yes"/>`)
+	expect(t, st, 207, b)
+	has(t, b, "x-abc.X-FOLDED;X-META=m2:")
+	lacks(t, b, "folded-group-value")
+	// Malformed selections are rejected.
+	st, b = query(`<a:prop/>`)
+	expect(t, st, 400, b)
+	st, b = query(`<a:prop name="FN" novalue="maybe"/>`)
+	expect(t, st, 400, b)
+	st, b = query(`<a:allprop/><a:prop name="FN"/>`)
+	expect(t, st, 400, b)
+	st, b = query(`<a:unknown/>`)
+	expect(t, st, 400, b)
+}
+
+func TestCollationDefaults(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/col/", "")
+	event := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:col1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260601T100000Z\r\nSUMMARY:\u00C4pfel\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	c.req("PUT", "/dav/calendars/alice/col/e.ics", event, "Content-Type", "text/calendar; charset=utf-8")
+	calQuery := func(collation, needle string) (int, string) {
+		attr := ""
+		if collation != "" {
+			attr = ` collation="` + collation + `"`
+		}
+		body := `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="SUMMARY"><c:text-match` + attr + `>` + needle + `</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`
+		st, b, _ := c.req("REPORT", "/dav/calendars/alice/col/", body, "Depth", "1")
+		return st, b
+	}
+	// RFC 4791 7.5: an absent or "default" collation means
+	// i;ascii-casemap, which folds only US-ASCII letters (RFC 4790 9.2),
+	// so Ä and ä do not match.
+	st, b := calQuery("", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	lacks(t, b, "e.ics")
+	st, b = calQuery("default", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	lacks(t, b, "e.ics")
+	st, b = calQuery("i;ascii-casemap", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	lacks(t, b, "e.ics")
+	// ASCII letters still fold under the default collation.
+	st, b = calQuery("", "\u00C4PFEL")
+	expect(t, st, 207, b)
+	has(t, b, "e.ics")
+	// i;unicode-casemap folds by Unicode case.
+	st, b = calQuery("i;unicode-casemap", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	has(t, b, "e.ics")
+
+	c.req("MKCOL", "/dav/addressbooks/alice/col/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:col1\r\nFN:\u00C4pfel\r\nN:;\u00C4pfel;;;\r\nEND:VCARD\r\n"
+	c.req("PUT", "/dav/addressbooks/alice/col/c.vcf", card, "Content-Type", "text/vcard; version=3.0")
+	abQuery := func(collation, needle string) (int, string) {
+		attr := ""
+		if collation != "" {
+			attr = ` collation="` + collation + `"`
+		}
+		body := `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop><a:filter><a:prop-filter name="FN"><a:text-match` + attr + `>` + needle + `</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/col/", body, "Depth", "1")
+		return st, b
+	}
+	// RFC 6352 10.5.4: the CardDAV default collation is
+	// i;unicode-casemap, which folds Ä and ä together.
+	st, b = abQuery("", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	has(t, b, "c.vcf")
+	st, b = abQuery("default", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	has(t, b, "c.vcf")
+	// An explicit i;ascii-casemap folds only ASCII.
+	st, b = abQuery("i;ascii-casemap", "\u00E4PFEL")
+	expect(t, st, 207, b)
+	lacks(t, b, "c.vcf")
+}
+
+func TestUnicodeCasemapDecomposition(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/uc/", "")
+	event := func(uid, summary string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260601T100000Z\r\nSUMMARY:" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	c.req("PUT", "/dav/calendars/alice/uc/a.ics", event("uc1", "\u00C4"), "Content-Type", "text/calendar; charset=utf-8")
+	c.req("PUT", "/dav/calendars/alice/uc/b.ics", event("uc2", "\u01C4"), "Content-Type", "text/calendar; charset=utf-8")
+	calQuery := func(needle string) (int, string) {
+		body := `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="SUMMARY"><c:text-match collation="i;unicode-casemap">` + needle + `</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`
+		st, b, _ := c.req("REPORT", "/dav/calendars/alice/uc/", body, "Depth", "1")
+		return st, b
+	}
+	// RFC 5051: i;unicode-casemap titlecases each codepoint and then
+	// recursively decomposes it, so precomposed and decomposed forms
+	// match.
+	st, b := calQuery("A\u0308")
+	expect(t, st, 207, b)
+	has(t, b, "a.ics")
+	lacks(t, b, "b.ics")
+	// Titlecase mappings match (Ǆ, ǅ and ǆ are the same letter).
+	st, b = calQuery("\u01C5")
+	expect(t, st, 207, b)
+	has(t, b, "b.ics")
+	st, b = calQuery("\u01C6")
+	expect(t, st, 207, b)
+	has(t, b, "b.ics")
+	// Decomposed sequences do not match the precomposed titlecase form.
+	st, b = calQuery("Dz\u030C")
+	expect(t, st, 207, b)
+	lacks(t, b, "b.ics")
+	st, b = calQuery("DZ\u030C")
+	expect(t, st, 207, b)
+	lacks(t, b, "b.ics")
+
+	c.req("MKCOL", "/dav/addressbooks/alice/uc/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:uc1\r\nFN:\u00C4\r\nN:;\u00C4;;;\r\nEND:VCARD\r\n"
+	c.req("PUT", "/dav/addressbooks/alice/uc/c.vcf", card, "Content-Type", "text/vcard; version=3.0")
+	body := `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop><a:filter><a:prop-filter name="FN"><a:text-match collation="i;unicode-casemap">` + "A\u0308" + `</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`
+	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/uc/", body, "Depth", "1")
+	expect(t, st, 207, b)
+	has(t, b, "c.vcf")
+}

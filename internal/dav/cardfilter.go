@@ -76,21 +76,21 @@ func (f cardFilterSpec) validate() error {
 				return err
 			}
 		}
-		// RFC 6352 10.4.2: a prop-filter is either is-not-defined or some
-		// combination of text-match and param-filter, and is never empty.
+		// RFC 6352 10.5.1: a prop-filter is is-not-defined, any
+		// combination of text-match and param-filter, or empty — an
+		// empty prop-filter matches when the named property exists.
 		if pf.IsNotDefined != nil && (len(pf.TextMatches) > 0 || len(pf.ParamFilters) > 0) {
-			return errInvalidFilter
-		}
-		if pf.IsNotDefined == nil && len(pf.TextMatches) == 0 && len(pf.ParamFilters) == 0 {
 			return errInvalidFilter
 		}
 		for _, pr := range pf.ParamFilters {
 			if pr.Name == "" {
 				return errInvalidFilter
 			}
-			// RFC 6352 10.4.3: a param-filter is either is-not-defined
-			// or a text-match, never neither nor both.
-			if (pr.IsNotDefined == nil) == (pr.TextMatch == nil) {
+			// RFC 6352 10.5.2: a param-filter is is-not-defined, a
+			// text-match, or empty (an empty param-filter matches when
+			// the named parameter exists); is-not-defined and text-match
+			// together are invalid.
+			if pr.IsNotDefined != nil && pr.TextMatch != nil {
 				return errInvalidFilter
 			}
 			if pr.TextMatch != nil {
@@ -111,7 +111,13 @@ type cardTextMatch struct {
 }
 
 func (tm cardTextMatch) matches(value string) bool {
-	a, b := foldFor(tm.Collation, value), foldFor(tm.Collation, tm.Text)
+	// RFC 6352 10.5.4: an absent collation attribute or the "default"
+	// identifier means i;unicode-casemap.
+	c := tm.Collation
+	if c == "" || c == "default" {
+		c = "i;unicode-casemap"
+	}
+	a, b := foldFor(c, value), foldFor(c, tm.Text)
 	var ok bool
 	switch {
 	case tm.MatchType == nil:
@@ -161,11 +167,32 @@ func (f cardFilterSpec) match(card vcard.Card) bool {
 	return all
 }
 
+// splitCardGroup splits a filter or selection name into its group prefix
+// and property name. RFC 6352 10.5.1/10.4.2: a name without a group prefix
+// matches properties with any (or no) group prefix; a name with a prefix
+// matches exactly that group and name.
+func splitCardGroup(name string) (group, prop string) {
+	if i := strings.Index(name, "."); i > 0 {
+		return name[:i], name[i+1:]
+	}
+	return "", name
+}
+
 func (pf cardPropFilter) match(card vcard.Card) bool {
+	group, name := splitCardGroup(pf.Name)
 	var fields []*vcard.Field
 	for k, v := range card {
-		if strings.EqualFold(k, pf.Name) {
+		if !strings.EqualFold(k, name) {
+			continue
+		}
+		if group == "" {
 			fields = append(fields, v...)
+			continue
+		}
+		for _, f := range v {
+			if strings.EqualFold(f.Group, group) {
+				fields = append(fields, f)
+			}
 		}
 	}
 	if pf.IsNotDefined != nil {

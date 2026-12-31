@@ -123,7 +123,11 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 	// (RFC 4791 5.3.1, RFC 4918 9.3).
 	typed := r.Method == "MKCALENDAR" && root == (xml.Name{})
 	sawResourcetype := false
-	var unsettable []xml.Name
+	type unsettableProp struct {
+		name   xml.Name
+		errXML string
+	}
+	var unsettable []unsettableProp
 	for _, set := range pu.Set {
 		for _, it := range set.Prop.Items {
 			switch it.XMLName {
@@ -135,7 +139,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				}
 			case cal("supported-calendar-component-set"):
 				if kind != store.KindCalendar {
-					unsettable = append(unsettable, it.XMLName)
+					unsettable = append(unsettable, unsettableProp{name: it.XMLName})
 					continue
 				}
 				// Every requested component must be one this server can
@@ -159,7 +163,7 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 					}
 				}
 				if unknown || len(names) == 0 {
-					unsettable = append(unsettable, it.XMLName)
+					unsettable = append(unsettable, unsettableProp{name: it.XMLName})
 					continue
 				}
 				c.Components = strings.Join(names, ",")
@@ -169,7 +173,13 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 				// VTIMEZONE, RFC 4791 5.2.2) fail with 403 in a 207,
 				// and nothing is created.
 				if known, ok := applyProp(&c, it, false); !known || !ok {
-					unsettable = append(unsettable, it.XMLName)
+					up := unsettableProp{name: it.XMLName}
+					if known && !ok && it.XMLName == cal("calendar-timezone") {
+						// RFC 4791 5.3.2.1: an invalid calendar-timezone
+						// value fails the valid-calendar-data precondition.
+						up.errXML = "<C:valid-calendar-data/>"
+					}
+					unsettable = append(unsettable, up)
 				}
 			}
 		}
@@ -191,15 +201,38 @@ func (s *Server) mkcol(w http.ResponseWriter, r *http.Request, u store.User, t t
 	}
 	if len(unsettable) > 0 {
 		// RFC 4918 9.3: properties that cannot be set fail with 403 in a 207,
-		// and nothing is created.
+		// and nothing is created. Properties rejected by a precondition
+		// (RFC 4791 5.3.2.1 valid-calendar-data) carry the precondition
+		// element in their own propstat.
+		type group struct {
+			errXML string
+			names  []xml.Name
+		}
+		var groups []group
+		byErr := map[string]int{}
+		for _, up := range unsettable {
+			if i, seen := byErr[up.errXML]; seen {
+				groups[i].names = append(groups[i].names, up.name)
+			} else {
+				byErr[up.errXML] = len(groups)
+				groups = append(groups, group{errXML: up.errXML, names: []xml.Name{up.name}})
+			}
+		}
 		var b strings.Builder
 		b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n<D:multistatus" + nsDecl + "><D:response>")
 		b.WriteString(hrefXML(s.collHref(areaOf(kind), u.Username, t.slug)))
-		b.WriteString("<D:propstat><D:prop>")
-		for _, n := range unsettable {
-			b.WriteString("<" + qname(n) + "/>")
+		for _, g := range groups {
+			b.WriteString("<D:propstat><D:prop>")
+			for _, n := range g.names {
+				b.WriteString("<" + qname(n) + "/>")
+			}
+			b.WriteString("</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status>")
+			if g.errXML != "" {
+				b.WriteString("<D:error>" + g.errXML + "</D:error>")
+			}
+			b.WriteString("</D:propstat>")
 		}
-		b.WriteString(`</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response></D:multistatus>`)
+		b.WriteString("</D:response></D:multistatus>")
 		w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 		w.WriteHeader(http.StatusMultiStatus)
 		io.WriteString(w, b.String())
@@ -269,6 +302,13 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 					st = http.StatusForbidden
 				} else if !ok {
 					st = http.StatusConflict
+					if it.XMLName == cal("calendar-timezone") && !remove {
+						// RFC 4791 5.3.2.1: a calendar-timezone value
+						// that is not a valid iCalendar object with a
+						// single valid VTIMEZONE fails the
+						// valid-calendar-data precondition.
+						errXML = "<C:valid-calendar-data/>"
+					}
 				}
 			}
 			failed = failed || st != http.StatusOK

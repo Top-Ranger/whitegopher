@@ -31,6 +31,8 @@ type propfind struct {
 	calData *calDataSpec
 	// addrData is the requested format of address-data in REPORT responses.
 	addrData *addrDataSpec
+	// addrSel narrows the vCard properties returned in address-data.
+	addrSel *addrDataSel
 }
 
 func parsePropfind(r io.Reader) (propfind, error) {

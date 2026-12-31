@@ -469,7 +469,11 @@ func withData(r resource, c store.Collection, o store.Object, pf propfind) resou
 			r.errorXML = "<A:supported-address-data-conversion/>"
 			return r
 		}
-		r.props[card("address-data")] = esc(string(o.Data))
+		data := o.Data
+		if pf.addrSel != nil {
+			data = pf.addrSel.render(data)
+		}
+		r.props[card("address-data")] = esc(string(data))
 		r.addrVersion = cardVersion(o.Data)
 	}
 	return r

@@ -33,6 +33,10 @@ type propList struct {
 		// is captured here but not acted on.
 		ContentType string `xml:"content-type,attr"`
 		Version     string `xml:"version,attr"`
+		// Children of address-data (RFC 6352 10.4): allprop or prop
+		// selectors narrowing the returned vCard properties.
+		AddrAllProp *struct{}     `xml:"urn:ietf:params:xml:ns:carddav allprop"`
+		AddrProps   []addrPropXML `xml:"urn:ietf:params:xml:ns:carddav prop"`
 		// Any other child of calendar-data is a spec error (RFC 4791 9.6
 		// defines the complete content model).
 		Extra []struct {
@@ -62,6 +66,11 @@ func (p *propList) propfind() (propfind, error) {
 					return pf, err
 				}
 				pf.addrData = ad
+				sel, err := newAddrDataSel(it.AddrAllProp, it.AddrProps, len(it.Extra))
+				if err != nil {
+					return pf, err
+				}
+				pf.addrSel = sel
 			}
 		}
 	}

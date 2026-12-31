@@ -36,6 +36,7 @@ type compSpec struct {
 	allProp  bool
 	allComp  bool
 	props    map[string]bool
+	novalue  map[string]bool
 	children []*compSpec
 }
 
@@ -46,7 +47,8 @@ type compXML struct {
 	AllProp *struct{} `xml:"urn:ietf:params:xml:ns:caldav allprop"`
 	AllComp *struct{} `xml:"urn:ietf:params:xml:ns:caldav allcomp"`
 	Props   []struct {
-		Name string `xml:"name,attr"`
+		Name    string `xml:"name,attr"`
+		Novalue string `xml:"novalue,attr"`
 	} `xml:"urn:ietf:params:xml:ns:caldav prop"`
 	Comps []compXML `xml:"urn:ietf:params:xml:ns:caldav comp"`
 }
@@ -92,12 +94,25 @@ func newCalData(comp *compXML, expand, limit, limitFreeBusy *spanXML) (*calDataS
 }
 
 func (c compXML) spec() *compSpec {
-	s := &compSpec{name: strings.ToUpper(c.Name), allProp: c.AllProp != nil, allComp: c.AllComp != nil, props: map[string]bool{}}
+	s := &compSpec{name: strings.ToUpper(c.Name), allProp: c.AllProp != nil, allComp: c.AllComp != nil, props: map[string]bool{}, novalue: map[string]bool{}}
 	for _, p := range c.Props {
-		s.props[strings.ToUpper(p.Name)] = true
+		n := strings.ToUpper(p.Name)
+		s.props[n] = true
+		// RFC 4791 9.6.4: novalue="yes" returns the property name and
+		// parameters with a trailing ":" but without the value.
+		if strings.EqualFold(p.Novalue, "yes") {
+			s.novalue[n] = true
+		}
 	}
 	for _, ch := range c.Comps {
 		s.children = append(s.children, ch.spec())
+	}
+	// A comp with no allprop, prop, allcomp or comp children returns the
+	// component with all of its properties (RFC 4791 9.6.1 leaves the
+	// empty form undefined; returning the properties is the useful
+	// reading and matches common implementations).
+	if !s.allProp && !s.allComp && len(s.props) == 0 && len(s.children) == 0 {
+		s.allProp = true
 	}
 	return s
 }
@@ -150,7 +165,12 @@ func (s *compSpec) filter(c *ical.Component) *ical.Component {
 	out := ical.NewComponent(c.Name)
 	for name, props := range c.Props {
 		if s.allProp || s.props[strings.ToUpper(name)] {
-			out.Props[name] = append([]ical.Prop(nil), props...)
+			for _, p := range props {
+				if s.novalue[strings.ToUpper(name)] {
+					p.Value = ""
+				}
+				out.Props[name] = append(out.Props[name], p)
+			}
 		}
 	}
 	for _, ch := range c.Children {

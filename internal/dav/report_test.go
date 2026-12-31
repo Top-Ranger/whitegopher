@@ -251,18 +251,19 @@ func TestReportStrictness(t *testing.T) {
 	st, b = q(`<c:prop-filter name="ATTENDEE"><c:is-not-defined/><c:text-match>x</c:text-match></c:prop-filter>`)
 	expect(t, st, 403, b)
 	has(t, b, "valid-filter")
-	// RFC 6352 10.4: a prop-filter is never empty and is-not-defined is
-	// exclusive; a param-filter carries one of the two.
+	// RFC 6352 10.5.1/10.5.2: an empty prop-filter is an existence test
+	// on the property and an empty param-filter on the parameter (both
+	// valid); is-not-defined combined with text-match is invalid.
 	abq := func(filter string) (int, string) {
 		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop>`+filter+`</a:addressbook-query>`, "Depth", "1")
 		return st, b
 	}
 	st, b = abq(`<a:filter><a:prop-filter name="FN"/></a:filter>`)
-	expect(t, st, 400, b)
+	expect(t, st, 207, b)
 	st, b = abq(`<a:filter><a:prop-filter name="FN"><a:is-not-defined/><a:text-match>x</a:text-match></a:prop-filter></a:filter>`)
 	expect(t, st, 400, b)
 	st, b = abq(`<a:filter><a:prop-filter name="EMAIL"><a:param-filter name="TYPE"/></a:prop-filter></a:filter>`)
-	expect(t, st, 400, b)
+	expect(t, st, 207, b)
 	// RFC 6352 8.6: addressbook-query needs Depth 0 or 1.
 	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/b/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></a:addressbook-query>`, "Depth", "2")
 	expect(t, st, 400, b)

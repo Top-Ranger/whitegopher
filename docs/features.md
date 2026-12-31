@@ -103,22 +103,36 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `sync-collection` only with `Depth: 0` (`400` otherwise, RFC 6578 3.6) and
   `addressbook-query` only with a `Depth` header of `0` or `1` (RFC 6352 8.6).
   Invalid filter attributes — unknown `test`/`match-type`, malformed
-  or inverted `time-range`, and constructs the RFC DTDs rule out (a CardDAV
-  `prop-filter` without any child, a `param-filter` with neither or both of
-  `is-not-defined`/`text-match`, `is-not-defined` combined with anything
-  else) — get `400` rather than being silently reinterpreted, and so does a
+  or inverted `time-range`, and constructs the RFC DTDs rule out
+  (`is-not-defined` combined with `text-match`/`param-filter`, a
+  `param-filter` with both of `is-not-defined`/`text-match`) — get `400`
+  rather than being silently reinterpreted, and so does a
   REPORT body that is not well-formed XML; an unsupported
   collation gets `403 supported-collation` (RFC 4791 7.5, RFC 6352 8.3).
-  `i;ascii-casemap` folds US-ASCII letters only, `i;unicode-casemap` and the
-  default fold by Unicode case (RFC 4790/5051). Collections advertise the supported collations
-  (`i;ascii-casemap`, `i;unicode-casemap`, `i;octet`; `default` means the
-  case-insensitive one) via `supported-collation-set`.
-- Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`), `expand`
+  An empty CardDAV `prop-filter`/`param-filter` is an existence test on
+  the property/parameter (RFC 6352 10.5.1/10.5.2), and filter and
+  selection names honor vCard group prefixes: a bare name matches
+  properties in any group, a `group.name` name matches exactly that
+  group (RFC 6352 10.5.1, 10.4.2). `i;ascii-casemap` folds US-ASCII
+  letters only (RFC 4790 9.2); `i;unicode-casemap` prepares strings per
+  RFC 5051 (titlecase mapping, then recursive decomposition). The
+  default collation is `i;ascii-casemap` for CalDAV (RFC 4791 7.5) and
+  `i;unicode-casemap` for CardDAV (RFC 6352 10.5.4). Collections
+  advertise the supported collations (`i;ascii-casemap`,
+  `i;unicode-casemap`, `i;octet`) via `supported-collation-set`.
+- Partial `calendar-data` (`comp` / `prop` / `allprop` / `allcomp`,
+  including `prop novalue="yes"`, which returns the property name and
+  parameters with a trailing `:` and no value, RFC 4791 9.6.4; an empty
+  `comp` returns the component with all its properties), `expand`
   (instances of a series within a window, in UTC, or as dates for all-day
   events; the moved instances of overrides at their new time) and
   `limit-recurrence-set`, in `calendar-query`, `calendar-multiget` and
   `sync-collection`. Malformed `expand`/`limit-recurrence-set` attributes
   (non-UTC, `end` not after `start`) get `400` (RFC 4791 9.6.5/9.6.6).
+- Partial `address-data` in `addressbook-query`, `addressbook-multiget`
+  and `sync-collection` (RFC 6352 10.4): `allprop` or `prop` selectors
+  with `name` (group prefixes honored) and `novalue` narrow the returned
+  vCard properties; without selectors the whole card is returned.
 - `addressbook-query` honors `<limit><nresults>`: the first matches are sent
   and the collection gets `507` with `number-of-matches-within-limits`.
 - Objects carry `Last-Modified` (and `DAV:getlastmodified`); a `GET` with
@@ -144,7 +158,12 @@ only `text/calendar` and `text/vcard` are served (PUT additionally accepts the
 legacy `text/x-vcard` alias, see above); if a series cannot be expanded
 reliably when `expand` is requested (unknown `TZID`, more instances than the
 internal cap), the object is returned unexpanded instead of failing the report
-— a deliberate deviation from the MUST in RFC 4791 9.6.5.
+— a deliberate deviation from the MUST in RFC 4791 9.6.5;
+dead properties are not stored: a `PROPPATCH`, `MKCOL` or `MKCALENDAR` that
+sets a property in an unknown namespace fails that property (with `403` in the
+`207` multistatus, and nothing is created for `MKCOL`/`MKCALENDAR`), where
+RFC 4918 requires servers to record dead properties; the `expand-property`
+REPORT (RFC 3253 3.8, required by RFC 4791 7.1) is not implemented.
 
 ## Scheduling (RFC 6638 / iTIP)
 
