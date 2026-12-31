@@ -58,8 +58,8 @@ func TestVerifyArgonRejectsOutOfRangeParameters(t *testing.T) {
 	}
 }
 
-func TestHashPasswordCheap(t *testing.T) {
-	h, err := HashPasswordCheap("pw")
+func TestHashPasswordInsecureCheap(t *testing.T) {
+	h, err := HashPasswordInsecureCheap("pw")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestHashPasswordCheap(t *testing.T) {
 		t.Fatal("round trip failed")
 	}
 	// Distinct salts, and the default cost is unchanged.
-	h2, err := HashPasswordCheap("pw")
+	h2, err := HashPasswordInsecureCheap("pw")
 	if err != nil {
 		t.Fatal(err)
 	}

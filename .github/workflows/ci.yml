@@ -60,13 +60,13 @@ jobs:
       - name: Create database and test users
         run: |
           mysql -h 127.0.0.1 -u root -e "CREATE DATABASE whitegopher CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
-          # -cheap-argon hashes the test passwords with the minimal argon2id
-          # parameters (m=8,t=1,p=1): every request authenticates, and the
-          # default cost would stretch the conformance run past its timeout.
-          # These accounts are disposable; never use -cheap-argon for real users.
-          echo 'ci-test-pass-123' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -cheap-argon -admin -email ci@example.com alice
-          echo 'ci-test-pass-456' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -cheap-argon -email bob@example.com bob
-          echo 'ci-test-pass-789' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -cheap-argon -email charlie@example.com charlie
+          # -insecure-cheap-argon hashes the test passwords with the minimal
+          # argon2id parameters (m=8,t=1,p=1): every request authenticates, and
+          # the default cost would stretch the conformance run past its timeout.
+          # These accounts are disposable; never use -insecure-cheap-argon for real users.
+          echo 'ci-test-pass-123' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -insecure-cheap-argon -admin -email ci@example.com alice
+          echo 'ci-test-pass-456' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -insecure-cheap-argon -email bob@example.com bob
+          echo 'ci-test-pass-789' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -insecure-cheap-argon -email charlie@example.com charlie
       - name: Start server
         run: |
           WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' nohup ./whitegopher serve > whitegopher.log 2>&1 &
