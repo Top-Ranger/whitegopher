@@ -261,6 +261,23 @@ func (s *Server) sharingProps(u store.User, c store.Collection, p map[xml.Name]s
 	p[cs("invite")] = b.String()
 }
 
+// cardVersion returns the VERSION value of a stored vCard, defaulting to
+// 3.0 when the property is absent (the vCard default).
+func cardVersion(data []byte) string {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		if len(line) > 8 && strings.EqualFold(line[:8], "VERSION:") {
+			if v := strings.TrimSpace(line[8:]); v != "" {
+				return v
+			}
+		}
+	}
+	return "3.0"
+}
+
 func contentType(c store.Collection, o store.Object) string {
 	if c.Special == store.SpecialNotification {
 		return "text/xml; charset=utf-8"
@@ -268,7 +285,7 @@ func contentType(c store.Collection, o store.Object) string {
 	if c.Kind == store.KindCalendar {
 		return "text/calendar; charset=utf-8; component=" + o.Component
 	}
-	return "text/vcard; charset=utf-8"
+	return "text/vcard; charset=utf-8; version=" + cardVersion(o.Data)
 }
 
 func (s *Server) objectRes(u store.User, c store.Collection, o store.Object) resource {
@@ -443,7 +460,17 @@ func withData(r resource, c store.Collection, o store.Object, pf propfind) resou
 	if c.Kind == store.KindCalendar {
 		r.props[cal("calendar-data")] = esc(string(pf.calData.render(o.Data)))
 	} else {
+		// RFC 6352 5.1: when the requested address-data version differs
+		// from the stored one the server cannot convert, so the response
+		// for this href carries the supported-address-data-conversion
+		// precondition and no data.
+		if pf.addrData != nil && pf.addrData.version != "" && cardVersion(o.Data) != pf.addrData.version {
+			r.status = http.StatusForbidden
+			r.errorXML = "<A:supported-address-data-conversion/>"
+			return r
+		}
 		r.props[card("address-data")] = esc(string(o.Data))
+		r.addrVersion = cardVersion(o.Data)
 	}
 	return r
 }

@@ -242,3 +242,82 @@ func TestPutContentTypeVersionPrecondition(t *testing.T) {
 	st, b, _ = c.req("PUT", "/dav/addressbooks/alice/vab/ok.vcf", vcf, "Content-Type", "text/vcard; version=3.0")
 	expect(t, st, 201, b)
 }
+
+func TestCardConversionRefusal(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCOL", "/dav/addressbooks/alice/cv/", `<mkcol xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><set><prop><resourcetype><collection/><a:addressbook/></resourcetype></prop></set></mkcol>`)
+	card := func(version, uid string) string {
+		return "BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:" + uid + "\r\nFN:Conversion\r\nN:Conversion;;;;\r\nEND:VCARD\r\n"
+	}
+	c.req("PUT", "/dav/addressbooks/alice/cv/v3.vcf", card("3.0", "cv3"), "Content-Type", "text/vcard; version=3.0")
+	c.req("PUT", "/dav/addressbooks/alice/cv/v4.vcf", card("4.0", "cv4"), "Content-Type", "text/vcard; version=4.0")
+
+	// RFC 6352 6.2: the served media type names the version of the data.
+	for _, tc := range []struct{ path, version, other string }{
+		{"/dav/addressbooks/alice/cv/v3.vcf", "3.0", "4.0"},
+		{"/dav/addressbooks/alice/cv/v4.vcf", "4.0", "3.0"},
+	} {
+		st, b, h := c.req("GET", tc.path, "")
+		expect(t, st, 200, b)
+		if ct := h["Content-Type"]; len(ct) == 0 || !strings.Contains(ct[0], "version="+tc.version) {
+			t.Errorf("GET %s Content-Type = %v, want version=%s", tc.path, ct, tc.version)
+		}
+		// A matching or version-less Accept is served.
+		st, b, _ = c.req("GET", tc.path, "", "Accept", "text/vcard; version="+tc.version)
+		expect(t, st, 200, b)
+		st, b, _ = c.req("GET", tc.path, "", "Accept", "text/vcard")
+		expect(t, st, 200, b)
+		// RFC 6352 5.1: a cross-version Accept the server cannot convert
+		// fails with supported-address-data-conversion and leaks no data.
+		st, b, _ = c.req("GET", tc.path, "", "Accept", "text/vcard; version="+tc.other)
+		expect(t, st, 403, b)
+		has(t, b, "supported-address-data-conversion")
+		lacks(t, b, "BEGIN:VCARD")
+	}
+
+	multiget := func(href, contentType, version string) (int, string) {
+		body := `<a:addressbook-multiget xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data content-type="` + contentType + `" version="` + version + `"/></d:prop><d:href>` + href + `</d:href></a:addressbook-multiget>`
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/cv/", body, "Depth", "0")
+		return st, b
+	}
+	// A matching requested version returns the data, tagged with its version.
+	st, b := multiget("/dav/addressbooks/alice/cv/v3.vcf", "text/vcard", "3.0")
+	expect(t, st, 207, b)
+	has(t, b, `<A:address-data version="3.0"`, "BEGIN:VCARD")
+	st, b = multiget("/dav/addressbooks/alice/cv/v4.vcf", "text/vcard", "4.0")
+	expect(t, st, 207, b)
+	has(t, b, `<A:address-data version="4.0"`, "BEGIN:VCARD")
+	// A cross-version request refuses per href with the conversion
+	// precondition and no data (RFC 6352 5.1).
+	st, b = multiget("/dav/addressbooks/alice/cv/v3.vcf", "text/vcard", "4.0")
+	expect(t, st, 207, b)
+	has(t, b, "supported-address-data-conversion", "HTTP/1.1 403")
+	lacks(t, b, "BEGIN:VCARD")
+	st, b = multiget("/dav/addressbooks/alice/cv/v4.vcf", "text/vcard", "3.0")
+	expect(t, st, 207, b)
+	has(t, b, "supported-address-data-conversion")
+	lacks(t, b, "BEGIN:VCARD")
+	// A format the server does not support at all fails the whole report
+	// with supported-address-data (RFC 6352 6.3.2.1).
+	st, b = multiget("/dav/addressbooks/alice/cv/v3.vcf", "application/vcard+xml", "4.0")
+	expect(t, st, 403, b)
+	has(t, b, "supported-address-data")
+	lacks(t, b, "supported-address-data-conversion")
+	st, b = multiget("/dav/addressbooks/alice/cv/v3.vcf", "text/vcard", "9.9")
+	expect(t, st, 403, b)
+	has(t, b, "supported-address-data")
+
+	// The same rules apply to addressbook-query.
+	query := func(uid, version string) (int, string) {
+		body := `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data content-type="text/vcard" version="` + version + `"/></d:prop><a:filter><a:prop-filter name="UID"><a:text-match>` + uid + `</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`
+		st, b, _ := c.req("REPORT", "/dav/addressbooks/alice/cv/", body, "Depth", "1")
+		return st, b
+	}
+	st, b = query("cv4", "4.0")
+	expect(t, st, 207, b)
+	has(t, b, `<A:address-data version="4.0"`, "BEGIN:VCARD")
+	st, b = query("cv4", "3.0")
+	expect(t, st, 207, b)
+	has(t, b, "supported-address-data-conversion")
+	lacks(t, b, "BEGIN:VCARD")
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,6 +28,11 @@ type propList struct {
 		Expand        *spanXML `xml:"urn:ietf:params:xml:ns:caldav expand"`
 		Limit         *spanXML `xml:"urn:ietf:params:xml:ns:caldav limit-recurrence-set"`
 		LimitFreeBusy *spanXML `xml:"urn:ietf:params:xml:ns:caldav limit-freebusy-set"`
+		// content-type and version attributes of address-data (RFC 6352
+		// 6.2); calendar-data carries a content-type attribute too, which
+		// is captured here but not acted on.
+		ContentType string `xml:"content-type,attr"`
+		Version     string `xml:"version,attr"`
 		// Any other child of calendar-data is a spec error (RFC 4791 9.6
 		// defines the complete content model).
 		Extra []struct {
@@ -50,9 +56,44 @@ func (p *propList) propfind() (propfind, error) {
 				}
 				pf.calData = cd
 			}
+			if it.XMLName == card("address-data") {
+				ad, err := newAddrDataSpec(it.ContentType, it.Version)
+				if err != nil {
+					return pf, err
+				}
+				pf.addrData = ad
+			}
 		}
 	}
 	return pf, nil
+}
+
+// addrDataSpec is the format a REPORT asks address-data to be returned in:
+// the content-type and version attributes of the address-data element
+// (RFC 6352 6.2). An empty version means any version is acceptable.
+type addrDataSpec struct {
+	contentType string
+	version     string
+}
+
+// errUnsupportedAddressData marks an address-data request for a format the
+// server does not support at all; it fails the supported-address-data
+// precondition for the whole report (RFC 6352 6.3.2.1).
+var errUnsupportedAddressData = errors.New("unsupported address-data format")
+
+func newAddrDataSpec(contentType, version string) (*addrDataSpec, error) {
+	if contentType != "" {
+		mt, _, err := mime.ParseMediaType(contentType)
+		if err != nil || !strings.EqualFold(mt, "text/vcard") {
+			return nil, errUnsupportedAddressData
+		}
+	}
+	switch version {
+	case "", "2.1", "3.0", "4.0":
+	default:
+		return nil, errUnsupportedAddressData
+	}
+	return &addrDataSpec{contentType: contentType, version: version}, nil
 }
 
 type multigetReq struct {
@@ -160,7 +201,11 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		if errors.Is(err, errUnsupportedAddressData) {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+		} else {
+			http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		}
 		return
 	}
 	base := s.collHref(areaOf(c.Kind), u.Username, c.Slug)
@@ -217,7 +262,11 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		if errors.Is(err, errUnsupportedAddressData) {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+		} else {
+			http.Error(w, "invalid calendar-data spec", http.StatusBadRequest)
+		}
 		return
 	}
 	wantData := false
@@ -432,7 +481,11 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
-		http.Error(w, "invalid address-data request", http.StatusBadRequest)
+		if errors.Is(err, errUnsupportedAddressData) {
+			writeError(w, http.StatusForbidden, "<A:supported-address-data/>")
+		} else {
+			http.Error(w, "invalid address-data request", http.StatusBadRequest)
+		}
 		return
 	}
 	if limitN > 0 && len(hits) > limitN {

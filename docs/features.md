@@ -88,6 +88,13 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   compared strongly and checked atomically with the write (`412` on mismatch);
   `If-None-Match` uses weak comparison and also covers explicit ETag lists
   (`412` on match, not just `*`); on the public feed it is weak as well.
+  Cards are served in their stored version: the response `Content-Type`
+  carries `version=<stored>` and `address-data` elements carry a matching
+  `version` attribute; a `GET` whose `Accept` or a report `address-data`
+  element requests a different vCard version fails with
+  `403 supported-address-data-conversion` (top-level for `GET`, per-href in
+  reports) since no conversion between vCard versions is performed
+  (RFC 6352 §5.1).
 - Reports: `calendar-multiget`, `calendar-query` (component, property,
   parameter and text-match filters; time-range with recurrence expansion),
   `addressbook-multiget`, `addressbook-query` (`anyof`/`allof`, `contains`,

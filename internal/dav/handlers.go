@@ -336,6 +336,33 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	io.WriteString(w, b.String())
 }
 
+// acceptsVCardVersion reports whether an Accept header permits serving a
+// card of the given stored version. An absent header, a text/vcard range
+// without a version parameter, or a range naming the stored version all
+// permit it; a header that constrains text/vcard to other versions only
+// does not, because the server cannot convert between vCard versions.
+func acceptsVCardVersion(accept, stored string) bool {
+	if accept == "" {
+		return true
+	}
+	constrained := false
+	for _, part := range strings.Split(accept, ",") {
+		mt, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+		if err != nil {
+			continue
+		}
+		if !strings.EqualFold(mt, "text/vcard") && !strings.EqualFold(mt, "text/x-vcard") {
+			continue
+		}
+		v := params["version"]
+		if v == "" || v == stored {
+			return true
+		}
+		constrained = true
+	}
+	return !constrained
+}
+
 func (s *Server) get(w http.ResponseWriter, r *http.Request, u store.User, t target) {
 	if t.n != 4 {
 		http.Error(w, "not an object", http.StatusMethodNotAllowed)
@@ -352,6 +379,14 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if c.Kind == store.KindAddressBook && c.Special == "" &&
+		!acceptsVCardVersion(r.Header.Get("Accept"), cardVersion(o.Data)) {
+		// RFC 6352 5.1: the requested version cannot be converted from
+		// the stored one, so the GET fails with the
+		// supported-address-data-conversion precondition.
+		writeError(w, http.StatusForbidden, "<A:supported-address-data-conversion/>")
 		return
 	}
 	h := w.Header()

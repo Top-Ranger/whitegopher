@@ -29,6 +29,8 @@ type propfind struct {
 	props    []xml.Name
 	// calData narrows or expands calendar-data in REPORT responses.
 	calData *calDataSpec
+	// addrData is the requested format of address-data in REPORT responses.
+	addrData *addrDataSpec
 }
 
 func parsePropfind(r io.Reader) (propfind, error) {
@@ -88,6 +90,10 @@ type resource struct {
 	status int
 	// errorXML, with status, is the DAV:error body of the response.
 	errorXML string
+	// addrVersion, when non-empty, is emitted as the version attribute of
+	// the address-data property (RFC 6352 6.2: the attribute identifies
+	// the version of the enclosed data).
+	addrVersion string
 }
 
 func esc(s string) string {
@@ -158,7 +164,12 @@ func writeMultistatus(w http.ResponseWriter, pf propfind, rs []resource, trailer
 				if pf.propName {
 					b.WriteString("<" + qname(n) + "/>")
 				} else {
-					b.WriteString("<" + qname(n) + ">" + r.props[n] + "</" + strings.SplitN(qname(n), " ", 2)[0] + ">")
+					name := qname(n)
+					open := "<" + name
+					if n == card("address-data") && r.addrVersion != "" {
+						open += ` version="` + esc(r.addrVersion) + `"`
+					}
+					b.WriteString(open + ">" + r.props[n] + "</" + strings.SplitN(name, " ", 2)[0] + ">")
 				}
 			}
 			b.WriteString("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>")
