@@ -326,23 +326,73 @@ func TestHandleOutboxDtendPlusDuration(t *testing.T) {
 }
 
 func TestHandleOutboxFreeBusyReplyMethod(t *testing.T) {
-	svc := &Service{}
-	// VFREEBUSY with REPLY method passes the early gates (RFC 5546 3.2.3);
-	// with a nil store it fails later at the organizer lookup, not with
-	// ErrInvalidMessage, proving REPLY is accepted for VFREEBUSY.
 	reply := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\nUID:fb1\r\n" +
 		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T000000Z\r\nDTEND:20260311T000000Z\r\n" +
-		"ATTENDEE:mailto:alice@example.com\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n")
-	_, err := svc.HandleOutbox(store.User{Username: "alice"}, reply, nil)
-	if err == ErrInvalidMessage {
-		t.Fatal("VFREEBUSY REPLY rejected as invalid message; REPLY should be accepted (RFC 5546 3.2.3)")
-	}
-	// A VEVENT with REPLY also passes the early gates the same way.
+		"ORGANIZER:mailto:bob@example.com\r\nATTENDEE:mailto:alice@example.com\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n")
 	veventReply := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:e1\r\n" +
 		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260310T000000Z\r\nDTEND:20260310T110000Z\r\n" +
-		"ATTENDEE:mailto:alice@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
-	_, err = svc.HandleOutbox(store.User{Username: "alice"}, veventReply, nil)
-	if err == ErrInvalidMessage {
-		t.Fatal("VEVENT REPLY rejected as invalid message")
+		"ORGANIZER:mailto:bob@example.com\r\nATTENDEE:mailto:alice@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	for _, body := range [][]byte{reply, veventReply} {
+		cal, err := decode(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		components := schedulable(cal)
+		if err := validateITIPMessage(cal, "REPLY", components[0]); err != nil {
+			t.Errorf("valid REPLY rejected: %v", err)
+		}
+	}
+}
+
+func TestRevisionCompare(t *testing.T) {
+	component := func(sequence, stamp string) *ical.Component {
+		c := ical.NewComponent(ical.CompEvent)
+		c.Props.SetText(ical.PropSequence, sequence)
+		c.Props.SetText(ical.PropDateTimeStamp, stamp)
+		return c
+	}
+	older := component("2", "20260102T000000Z")
+	newer := component("2", "20260103T000000Z")
+	if revisionCompare(older, newer) >= 0 || revisionCompare(newer, older) <= 0 || revisionCompare(older, older) != 0 {
+		t.Fatal("DTSTAMP tie-breaker is incorrect")
+	}
+	higher := component("3", "20260101T000000Z")
+	if revisionCompare(higher, newer) <= 0 || revisionCompare(newer, higher) >= 0 {
+		t.Fatal("SEQUENCE must take precedence over DTSTAMP")
+	}
+}
+
+func TestDecodeTextValue(t *testing.T) {
+	input := `Lunch\, with é\; semi\\slash\nnext`
+	want := "Lunch, with é; semi\\slash\nnext"
+	if got := decodeTextValue(input); got != want {
+		t.Fatalf("decodeTextValue() = %q, want %q", got, want)
+	}
+}
+
+func TestCancelCalendarDistinguishesWholeEventAndUninvite(t *testing.T) {
+	cal := newCalendar("")
+	master := ical.NewComponent(ical.CompEvent)
+	master.Props.SetText(ical.PropSequence, "1")
+	master.Props.SetText(ical.PropStatus, "CONFIRMED")
+	override := ical.NewComponent(ical.CompEvent)
+	override.Props.SetText(ical.PropSequence, "4")
+	override.Props.SetText(ical.PropRecurrenceID, "20260311T100000Z")
+	cal.Children = []*ical.Component{master, override}
+	svc := &Service{Now: func() time.Time { return time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC) }}
+	o := &schedObject{cal: cal, comps: []*ical.Component{master, override}}
+	uninvite := svc.cancelCalendar(o, false)
+	for i, want := range []string{"2", "5"} {
+		c := schedulable(uninvite)[i]
+		if getValue(c, ical.PropSequence) != want || c.Props.Get(ical.PropStatus) != nil || getValue(c, ical.PropDateTimeStamp) != "20260203T040506Z" {
+			t.Errorf("uninvite component %d = %+v", i, c.Props)
+		}
+	}
+	whole := svc.cancelCalendar(o, true)
+	for i, want := range []string{"2", "5"} {
+		c := schedulable(whole)[i]
+		if getValue(c, ical.PropSequence) != want || getValue(c, ical.PropStatus) != "CANCELLED" {
+			t.Errorf("whole-event component %d = %+v", i, c.Props)
+		}
 	}
 }

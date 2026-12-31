@@ -16,6 +16,27 @@ func TestParseCardValid(t *testing.T) {
 	}
 }
 
+func TestParseCardSemicolonEscapes(t *testing.T) {
+	data := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:semicolons\r\n" +
+		`FN:One\;Two` + "\r\n" +
+		`X-LITERAL:One\\\;Two` + "\r\n" +
+		"X-FOLDED:One\\\r\n ;Two\r\n" +
+		"END:VCARD\r\n")
+	card, err := ParseCard(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := card.Value("FN"); got != "One;Two" {
+		t.Fatalf("FN = %q", got)
+	}
+	if got := card.Value("X-LITERAL"); got != `One\;Two` {
+		t.Fatalf("X-LITERAL = %q", got)
+	}
+	if got := card.Value("X-FOLDED"); got != "One;Two" {
+		t.Fatalf("X-FOLDED = %q", got)
+	}
+}
+
 func TestParseCardBOM(t *testing.T) {
 	bom := []byte{0xEF, 0xBB, 0xBF}
 	data := append(bom, []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:BOM Test\r\nUID:456\r\nEND:VCARD\r\n")...)

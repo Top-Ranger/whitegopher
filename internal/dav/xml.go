@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -102,6 +103,59 @@ func esc(s string) string {
 	var b bytes.Buffer
 	xml.EscapeText(&b, []byte(s))
 	return b.String()
+}
+
+func foldXMLCalendarLine(line []byte) [][]byte {
+	if len(line) == 0 {
+		return [][]byte{line}
+	}
+	var lines [][]byte
+	first := true
+	for len(line) > 0 {
+		width := 75
+		if !first {
+			width = 74
+		}
+		if width > len(line) {
+			width = len(line)
+		}
+		if width < len(line) {
+			for width > 0 && !utf8.RuneStart(line[width]) {
+				width--
+			}
+		}
+		chunk := append([]byte(nil), line[:width]...)
+		if !first {
+			chunk = append([]byte{' '}, chunk...)
+		}
+		lines = append(lines, chunk)
+		line = line[width:]
+		first = false
+	}
+	return lines
+}
+
+func xmlSafeCalendarData(data []byte) []byte {
+	if utf8.Valid(data) {
+		return data
+	}
+	physical := bytes.Split(data, []byte("\r\n"))
+	logical := make([][]byte, 0, len(physical))
+	for _, line := range physical {
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') && len(logical) > 0 {
+			logical[len(logical)-1] = append(logical[len(logical)-1], line[1:]...)
+			continue
+		}
+		logical = append(logical, append([]byte(nil), line...))
+	}
+	var folded [][]byte
+	for _, line := range logical {
+		if !utf8.Valid(line) {
+			return data
+		}
+		folded = append(folded, foldXMLCalendarLine(line)...)
+	}
+	return bytes.Join(folded, []byte("\r\n"))
 }
 
 // hrefXMLRaw renders an already-formed address (e.g. mailto:) as an href.

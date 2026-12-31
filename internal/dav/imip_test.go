@@ -50,7 +50,7 @@ func TestInboundIMIP(t *testing.T) {
 	path := "/dav/calendars/alice/main/meet.ics"
 	st, body, _ := a.req("PUT", path, invite("meet", "Planning", "0", "", carolAtt))
 	expect(t, st, 201, body)
-	reply := itip("REPLY", "meet", "alice@example.com", "carol@external.org", "ACCEPTED", "")
+	reply := strings.Replace(itip("REPLY", "meet", "alice@example.com", "carol@external.org", "ACCEPTED", ""), "SUMMARY:Sync\r\n", "SUMMARY:Planning\r\n", 1)
 
 	// Forged or unvouched mail changes nothing.
 	if r := receive(imipMail("Mallory <mallory@evil.org>", dkim, "REPLY", reply), true); r.Ignored == "" || len(r.Delivered) != 0 {
@@ -94,6 +94,7 @@ func TestInboundIMIP(t *testing.T) {
 
 	// The same organizer may update or cancel it; somebody else may not.
 	cancel := strings.Replace(inv, "METHOD:REQUEST", "METHOD:CANCEL", 1)
+	cancel = strings.Replace(cancel, "SEQUENCE:0", "SEQUENCE:1\r\nSTATUS:CANCELLED", 1)
 	if r := receive(imipMail("evil@evil.org", dkim, "CANCEL", strings.Replace(cancel, "boss@external.org", "evil@evil.org", 1)), true); len(r.Delivered) != 0 {
 		t.Fatalf("takeover of another organizer's event: %+v", r)
 	}

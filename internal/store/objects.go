@@ -52,7 +52,8 @@ type PutCond struct {
 	IfScheduleTag func(tag string) bool
 	// KeepScheduleTag leaves an existing object's Schedule-Tag as it is
 	// instead of taking o.ScheduleTag.
-	KeepScheduleTag bool
+	KeepScheduleTag  bool
+	MergeScheduleTag func(current Object) Object
 }
 
 // PutObject creates or replaces o and logs a change. created reports
@@ -81,7 +82,13 @@ func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 		return false, err
 	}
 	var oldETag, oldTag string
-	err = tx.QueryRow(`SELECT etag, schedule_tag FROM objects WHERE collection_id = ? AND uri = ?`+forUpdate, o.CollectionID, o.URI).Scan(&oldETag, &oldTag)
+	var current Object
+	if cond.MergeScheduleTag != nil {
+		current, err = scanObject(tx.QueryRow(`SELECT `+objMeta+`, data FROM objects WHERE collection_id = ? AND uri = ?`+forUpdate, o.CollectionID, o.URI), true)
+		oldETag, oldTag = current.ETag, current.ScheduleTag
+	} else {
+		err = tx.QueryRow(`SELECT etag, schedule_tag FROM objects WHERE collection_id = ? AND uri = ?`+forUpdate, o.CollectionID, o.URI).Scan(&oldETag, &oldTag)
+	}
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -95,6 +102,9 @@ func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 
 	if cond.IfScheduleTag != nil && (!exists || !cond.IfScheduleTag(oldTag)) {
 		return false, ErrPrecondition
+	}
+	if cond.MergeScheduleTag != nil && exists {
+		o = cond.MergeScheduleTag(current)
 	}
 
 	if !cond.AllowDupUID && o.UID != "" {

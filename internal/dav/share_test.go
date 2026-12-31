@@ -70,7 +70,11 @@ func TestSharedCalendar(t *testing.T) {
 	lacks(t, body, "Alices events", "#abcdef")
 	st, body, _ = b.req("PROPPATCH", "/dav/calendars/bob/main/", `<propertyupdate xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><set><prop><c:calendar-description>mine now</c:calendar-description></prop></set></propertyupdate>`)
 	expect(t, st, 207, body)
-	has(t, body, "403")
+	has(t, body, "200 OK")
+	_, body, _ = b.req("PROPFIND", "/dav/calendars/bob/main/", `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:calendar-description/></prop></propfind>`, "Depth", "0")
+	has(t, body, "mine now")
+	_, body, _ = a.req("PROPFIND", "/dav/calendars/alice/main/", `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:calendar-description/></prop></propfind>`, "Depth", "0")
+	lacks(t, body, "mine now")
 	// A sharee cannot reshare, nor create a collection under a mounted name.
 	st, body, _ = b.req("POST", "/dav/calendars/bob/main/", shareBody("set", "mailto:alice@example.com", "<CS:read/>"), "Content-Type", "application/xml")
 	expect(t, st, 403, body)
@@ -203,4 +207,14 @@ func TestSharedCalendarNoScheduling(t *testing.T) {
 	}
 	_, body, _ = a.req("PROPFIND", "/dav/calendars/alice/inbox/", `<propfind xmlns="DAV:"><prop><getetag/></prop></propfind>`, "Depth", "1")
 	lacks(t, body, "itip-")
+}
+
+func TestShareRejectsMultipleHrefsWithoutChanges(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	body := `<CS:share ` + csNS + `><CS:set><D:href>mailto:bob@example.com</D:href><D:href>mailto:charlie@example.com</D:href><CS:read/></CS:set></CS:share>`
+	st, response, _ := e.alice.req("POST", "/dav/calendars/alice/main/", body, "Content-Type", "application/xml")
+	expect(t, st, 400, response)
+	if mounts, _ := e.st.ListMounts(mustUser(t, e, "bob"), "calendar"); len(mounts) != 0 {
+		t.Fatalf("malformed share created mounts: %+v", mounts)
+	}
 }

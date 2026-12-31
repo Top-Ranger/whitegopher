@@ -443,8 +443,15 @@ func (s *Server) updateMount(w http.ResponseWriter, r *http.Request, sess *sessi
 	} else {
 		color = ""
 	}
-	// Clearing the name falls back to the owner's.
-	if err := s.Store.UpdateShareProps(c.ShareID, name, color, order, false); err != nil {
+	if name == "" {
+		owner, err := s.Store.GetCollectionByID(c.ID)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		name = owner.DisplayName
+	}
+	if err := s.Store.UpdateShareProps(c.ShareID, name, c.Description, color, order, c.Transparent); err != nil {
 		s.fail(w, err)
 		return
 	}

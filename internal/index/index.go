@@ -36,15 +36,82 @@ func Parse(data []byte) (*ical.Calendar, error) {
 	return ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).Decode()
 }
 
+func normalizeCardSemicolons(data []byte) []byte {
+	var out bytes.Buffer
+	var logical []byte
+	flush := func() {
+		if logical == nil {
+			return
+		}
+		if _, value, ok := cardField(logical); ok {
+			out.Write(logical[:len(logical)-len(value)])
+			for i := 0; i < len(value); {
+				if value[i] != '\\' {
+					out.WriteByte(value[i])
+					i++
+					continue
+				}
+				j := i
+				for j < len(value) && value[j] == '\\' {
+					j++
+				}
+				if j < len(value) && value[j] == ';' && (j-i)%2 == 1 {
+					out.Write(value[i : j-1])
+					out.WriteByte(';')
+					i = j + 1
+					continue
+				}
+				out.Write(value[i:j])
+				i = j
+			}
+		} else {
+			out.Write(logical)
+		}
+		out.WriteString("\r\n")
+		logical = nil
+	}
+	for len(data) > 0 {
+		line := data
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line = data[:i]
+			data = data[i+1:]
+		} else {
+			data = nil
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) > 1 && (line[0] == ' ' || line[0] == '\t') && logical != nil {
+			logical = append(logical, line[1:]...)
+			continue
+		}
+		flush()
+		if len(line) == 0 {
+			out.WriteString("\r\n")
+			continue
+		}
+		logical = append(logical, line...)
+	}
+	flush()
+	return out.Bytes()
+}
+
 // ParseCard decodes a single vCard, ignoring a leading UTF-8 BOM.
 func ParseCard(data []byte) (vcard.Card, error) {
-	return vcard.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).Decode()
+	data = normalizeCardSemicolons(bytes.TrimPrefix(data, utf8BOM))
+	return vcard.NewDecoder(bytes.NewReader(data)).Decode()
 }
 
 // Calendar validates an iCalendar object resource per RFC 4791 5.3.2.1
 // and returns its index data. A non-empty errInner is the precondition
 // element to report with a 403.
 func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
+	return calendar(data, allowed, false)
+}
+
+func CalendarWithOptionalDTSTAMP(data []byte, allowed []string) (p Parsed, errInner string) {
+	return calendar(data, allowed, true)
+}
+
+func calendar(data []byte, allowed []string, allowMissingDTSTAMP bool) (p Parsed, errInner string) {
 	if !validUTF8Content(data) {
 		return p, "<C:valid-calendar-data/>" // RFC 5545 3.1: content is UTF-8
 	}
@@ -66,6 +133,11 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	if cal.Props.Get(ical.PropMethod) != nil {
 		return p, "<C:valid-calendar-object-resource/>"
 	}
+	for _, c := range cal.Children {
+		if c.Name == ical.CompAlarm {
+			return p, "<C:valid-calendar-data/>"
+		}
+	}
 	var main []*ical.Component
 	for _, c := range cal.Children {
 		if c.Name != ical.CompTimezone {
@@ -73,7 +145,7 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 		}
 	}
 	if len(main) == 0 {
-		return p, "<C:valid-calendar-object-resource/>"
+		return p, "<C:valid-calendar-data/>"
 	}
 	// isXName reports an non-standard (X-) component or property name,
 	// which RFC 4791 5.3.3 requires servers to accept and preserve.
@@ -83,20 +155,18 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	p.Component = main[0].Name
 	p.UID, _ = main[0].Props.Text(ical.PropUID)
 	if p.UID == "" {
-		return p, "<C:valid-calendar-object-resource/>"
+		return p, "<C:valid-calendar-data/>"
 	}
 	for _, c := range main {
 		if isXName(c.Name) {
 			continue // non-standard components are opaque extensions
 		}
+		if !validRequiredProperties(c, allowMissingDTSTAMP) {
+			return p, "<C:valid-calendar-data/>"
+		}
 		uid, _ := c.Props.Text(ical.PropUID)
 		if c.Name != p.Component || uid != p.UID {
 			return p, "<C:valid-calendar-object-resource/>"
-		}
-		// RFC 5545 3.8.4.7/3.8.7.2: UID and DTSTAMP MUST NOT occur more
-		// than once in a component.
-		if len(c.Props.Values(ical.PropUID)) > 1 || len(c.Props.Values(ical.PropDateTimeStamp)) > 1 {
-			return p, "<C:valid-calendar-data/>"
 		}
 	}
 	// RFC 6638 3.2.4.2: every component of a scheduling object resource must
@@ -140,76 +210,8 @@ func Calendar(data []byte, allowed []string) (p Parsed, errInner string) {
 	// and parameters must be well-formed; 3.3: values must match their
 	// value-type grammar (an unparseable DTSTART/DTEND/DUE/DTSTAMP/DURATION
 	// makes the object invalid data).
-	if !checkLines(data) {
+	if !checkLines(data) || !validCalendarData(cal, main) {
 		return p, "<C:valid-calendar-data/>"
-	}
-	for _, c := range main {
-		if isXName(c.Name) {
-			continue
-		}
-		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDue, ical.PropDateTimeStamp, ical.PropRecurrenceID} {
-			if pr := c.Props.Get(name); pr != nil && !validDateTime(*pr) {
-				return p, "<C:valid-calendar-data/>"
-			}
-		}
-		if pr := c.Props.Get(ical.PropDuration); pr != nil {
-			if _, err := pr.Duration(); err != nil {
-				return p, "<C:valid-calendar-data/>"
-			}
-		}
-		// RFC 5545 3.8.2.2/3.8.2.5/3.8.2.3: DTEND and DURATION (VEVENT) or
-		// DUE and DURATION (VTODO) MUST NOT both be present, and DTEND/DUE
-		// MUST be later than DTSTART.
-		dtstart := c.Props.Get(ical.PropDateTimeStart)
-		dtend := c.Props.Get(ical.PropDateTimeEnd)
-		due := c.Props.Get(ical.PropDue)
-		dur := c.Props.Get(ical.PropDuration)
-		if dur != nil && (dtend != nil || due != nil) {
-			return p, "<C:valid-calendar-data/>"
-		}
-		if dtstart != nil {
-			start, err := dtstart.DateTime(time.UTC)
-			if err == nil {
-				for _, end := range []*ical.Prop{dtend, due} {
-					if end == nil {
-						continue
-					}
-					if e, err := end.DateTime(time.UTC); err == nil && !e.After(start) {
-						return p, "<C:valid-calendar-data/>"
-					}
-				}
-			}
-		}
-		// RFC 5545 3.6.6: VALARM components MUST appear inside VEVENT or
-		// VTODO (never at the VCALENDAR level or nested in another VALARM)
-		// and MUST contain exactly one ACTION and one TRIGGER.
-		var checkAlarms func(comps []*ical.Component, insideAlarm bool) bool
-		checkAlarms = func(comps []*ical.Component, insideAlarm bool) bool {
-			for _, sub := range comps {
-				if sub.Name != ical.CompAlarm {
-					if !checkAlarms(sub.Children, insideAlarm) {
-						return false
-					}
-					continue
-				}
-				if insideAlarm || len(sub.Props.Values(ical.PropAction)) != 1 || len(sub.Props.Values(ical.PropTrigger)) != 1 {
-					return false
-				}
-				if !checkAlarms(sub.Children, true) {
-					return false
-				}
-			}
-			return true
-		}
-		if !checkAlarms(c.Children, c.Name == ical.CompAlarm) {
-			return p, "<C:valid-calendar-data/>"
-		}
-	}
-	// RFC 5545 3.6.6: no VALARM directly under VCALENDAR.
-	for _, c := range cal.Children {
-		if c.Name == ical.CompAlarm {
-			return p, "<C:valid-calendar-data/>"
-		}
 	}
 	// RFC 5545 3.2.19/3.6.5: VTIMEZONE components must be well-formed,
 	// uniquely identified, and every TZID used alongside them must match a
@@ -281,22 +283,28 @@ func validateTimezones(cal *ical.Calendar) string {
 		}
 		zones++
 		tzid, _ := c.Props.Text(ical.PropTimezoneID)
-		if tzid == "" || defined[tzid] {
+		if tzid == "" || len(c.Props.Values(ical.PropTimezoneID)) != 1 || defined[tzid] {
 			// RFC 5545 3.6.5: TZID is REQUIRED and unique per VTIMEZONE.
 			return "<C:valid-calendar-data/>"
 		}
 		defined[tzid] = true
-		// RFC 5545 3.6.5: each observance needs DTSTART, TZOFFSETFROM and
-		// TZOFFSETTO.
+		observances := 0
 		for _, sub := range c.Children {
 			if sub.Name != ical.CompTimezoneStandard && sub.Name != ical.CompTimezoneDaylight {
 				continue
 			}
+			observances++
 			for _, name := range []string{ical.PropDateTimeStart, ical.PropTimezoneOffsetFrom, ical.PropTimezoneOffsetTo} {
-				if sub.Props.Get(name) == nil {
+				if len(sub.Props.Values(name)) != 1 {
 					return "<C:valid-calendar-data/>"
 				}
 			}
+			if !validDateTime(*sub.Props.Get(ical.PropDateTimeStart)) {
+				return "<C:valid-calendar-data/>"
+			}
+		}
+		if observances == 0 {
+			return "<C:valid-calendar-data/>"
 		}
 	}
 	if zones == 0 {
@@ -335,10 +343,31 @@ var dateTimeRE = regexp.MustCompile(`^\d{8}(T\d{6}(Z)?)?$`)
 // zone cannot be resolved here, so the value grammar is checked; otherwise the
 // value must parse as a date-time.
 func validDateTime(pr ical.Prop) bool {
-	if pr.Params.Get("TZID") != "" {
-		return dateTimeRE.MatchString(pr.Value)
+	if pr.ValueType() != ical.ValueDate && pr.ValueType() != ical.ValueDateTime || !dateTimeRE.MatchString(pr.Value) {
+		return false
 	}
-	_, err := pr.DateTime(time.UTC)
+	if pr.ValueType() == ical.ValueDate {
+		if pr.Params.Get("TZID") != "" || strings.Contains(pr.Value, "T") {
+			return false
+		}
+		_, err := time.Parse("20060102", pr.Value)
+		return err == nil
+	}
+	if strings.Contains(pr.Value, "T") == false {
+		return false
+	}
+	if pr.Params.Get("TZID") != "" {
+		if strings.HasSuffix(pr.Value, "Z") {
+			return false
+		}
+		_, err := time.Parse("20060102T150405", pr.Value)
+		return err == nil
+	}
+	layout := "20060102T150405"
+	if strings.HasSuffix(pr.Value, "Z") {
+		layout = "20060102T150405Z"
+	}
+	_, err := time.Parse(layout, pr.Value)
 	return err == nil
 }
 
@@ -350,7 +379,16 @@ func validDateTime(pr ical.Prop) bool {
 // RFC 5545 has no group construct, but accepting it there too is harmless
 // because iana-token names never contain ".".
 func checkLines(data []byte) bool {
-	lines := bytes.Split(bytes.ReplaceAll(bytes.TrimPrefix(data, utf8BOM), []byte("\r\n"), []byte("\n")), []byte("\n"))
+	data = bytes.TrimPrefix(data, utf8BOM)
+	if len(data) < 2 || !bytes.HasSuffix(data, []byte("\r\n")) {
+		return false
+	}
+	for i, b := range data {
+		if b == '\r' && (i+1 >= len(data) || data[i+1] != '\n') || b == '\n' && (i == 0 || data[i-1] != '\r') {
+			return false
+		}
+	}
+	lines := bytes.Split(data, []byte("\r\n"))
 	var logical []byte
 	isNameChar := func(c byte) bool {
 		return c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
@@ -411,12 +449,18 @@ func checkLines(data []byte) bool {
 		}
 		return false
 	}
-	for _, ln := range lines {
+	for i, ln := range lines {
 		if len(ln) == 0 {
-			continue
+			if i == len(lines)-1 {
+				continue
+			}
+			return false
 		}
 		if ln[0] == ' ' || ln[0] == '\t' {
-			logical = append(logical, ln[1:]...) // folded continuation
+			if len(ln) == 1 || logical == nil {
+				return false
+			}
+			logical = append(logical, ln[1:]...)
 			continue
 		}
 		if logical != nil && !check(logical) {
@@ -713,7 +757,7 @@ func Card(data []byte) (p Parsed, errInner string) {
 	if version != "3.0" && version != "4.0" && version != "2.1" {
 		return p, "<A:valid-address-data/>"
 	}
-	if !checkCardStructured(data, version) {
+	if !checkCardStructured(data, version) || !validCardValues(data, version) {
 		return p, "<A:valid-address-data/>"
 	}
 	p.Component = "VCARD"

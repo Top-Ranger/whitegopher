@@ -196,7 +196,7 @@ func TestShares(t *testing.T) {
 	st.CreateCollection(store.Collection{OwnerID: bid, Kind: store.KindCalendar, Slug: "work"})
 
 	sh, err := st.SetShare(cal, bid, store.AccessRead, false)
-	if err != nil || sh.Slug != "alice-work" || sh.Access != store.AccessRead {
+	if err != nil || sh.Slug != "alice-work" || sh.Access != store.AccessRead || !sh.Transparent {
 		t.Fatalf("share: %+v %v", sh, err)
 	}
 	if sh2, err := st.SetShare(cal, bid, store.AccessReadWrite, false); err != nil || sh2.ID != sh.ID || sh2.Access != store.AccessReadWrite {
@@ -222,18 +222,18 @@ func TestShares(t *testing.T) {
 		t.Fatalf("own: %+v %v", own, err)
 	}
 	m, err := st.ResolveCollection(bid, store.KindCalendar, "alice-work")
-	if err != nil || m.ID != cal.ID || m.Access != store.AccessReadWrite || m.OwnerName != "alice" || m.DisplayName != "Work" || m.Color != "#111111" {
+	if err != nil || m.ID != cal.ID || m.Access != store.AccessReadWrite || m.OwnerName != "alice" || m.DisplayName != "Work" || m.Color != "#111111" || !m.Transparent {
 		t.Fatalf("mount: %+v %v", m, err)
 	}
 	if _, err := st.ResolveCollection(bid, store.KindAddressBook, "alice-work"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("wrong kind resolved: %v", err)
 	}
 	// The sharee's presentation overrides apply to the view only.
-	if err := st.UpdateShareProps(sh.ID, "Alice's work", "#222222", 5, false); err != nil {
+	if err := st.UpdateShareProps(sh.ID, "Alice's work", "Alice's description", "#222222", 5, false); err != nil {
 		t.Fatal(err)
 	}
 	m, _ = st.ResolveCollection(bid, store.KindCalendar, "alice-work")
-	if m.DisplayName != "Alice's work" || m.Color != "#222222" || m.SortOrder != 5 {
+	if m.DisplayName != "Alice's work" || m.Description != "Alice's description" || m.Color != "#222222" || m.SortOrder != 5 {
 		t.Fatalf("overrides: %+v", m)
 	}
 	if orig, _ := st.GetCollectionByID(cal.ID); orig.DisplayName != "Work" || orig.Color != "#111111" {

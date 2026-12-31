@@ -3,6 +3,8 @@ package dav_test
 import (
 	"strings"
 	"testing"
+
+	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
 // fbRequest builds a free-busy REQUEST body for the outbox.
@@ -338,4 +340,97 @@ func TestShareResourcePostNoContent(t *testing.T) {
 	cs := `<S:share xmlns:S="http://calendarserver.org/ns/" xmlns:D="DAV:"><S:set><D:href>mailto:bob@example.com</D:href><S:read-write/></S:set></S:share>`
 	st, b, _ = a.req("POST", "/dav/calendars/alice/main/", cs, "Content-Type", "application/xml")
 	expect(t, st, 200, b)
+}
+
+func TestFinalAttendeeRemovalSendsUninviteCancel(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	path := "/dav/calendars/alice/main/final.ics"
+	st, body, _ := e.alice.req("PUT", path, invite("final", "Final attendee", "0", "", bobAtt))
+	expect(t, st, 201, body)
+	st, body, _ = e.alice.req("PUT", path, invite("final", "Final attendee", "0", ""))
+	expect(t, st, 204, body)
+
+	st, inbox, _ := e.bob.req("PROPFIND", "/dav/calendars/bob/inbox/", `<propfind xmlns="DAV:"><prop><getetag/></prop></propfind>`, "Depth", "1")
+	expect(t, st, 207, inbox)
+	var cancel string
+	for _, href := range hrefs(inbox) {
+		if !strings.HasSuffix(href, ".ics") {
+			continue
+		}
+		_, message, _ := e.bob.req("GET", href, "")
+		if strings.Contains(message, "METHOD:CANCEL") && strings.Contains(message, "UID:final") {
+			cancel = unfold(message)
+		}
+	}
+	if cancel == "" {
+		t.Fatal("final attendee removal did not send CANCEL")
+	}
+	has(t, cancel, "SEQUENCE:1")
+	lacks(t, cancel, "STATUS:CANCELLED", "DTSTAMP:20260101T000000Z")
+	st, stored, _ := e.bob.req("GET", "/dav/calendars/bob/bobcal/final.ics", "")
+	expect(t, st, 200, stored)
+	lacks(t, unfold(stored), "STATUS:CANCELLED", "mailto:bob@example.com")
+}
+
+func TestRecurrenceInstancePrivacy(t *testing.T) {
+	body := func(uid, masterAttendee, overrideAttendee string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n" +
+			"BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260310T100000Z\r\nDTEND:20260310T110000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nORGANIZER:mailto:alice@example.com\r\n" + masterAttendee + "\r\nSUMMARY:Master\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:" + uid + "\r\nRECURRENCE-ID:20260311T100000Z\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260311T100000Z\r\nDTEND:20260311T110000Z\r\nORGANIZER:mailto:alice@example.com\r\n" + overrideAttendee + "\r\nSUMMARY:Override\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	for _, probe := range []struct {
+		name           string
+		uid            string
+		master         string
+		override       string
+		wantRecurrence bool
+		wantRule       bool
+		wantException  bool
+	}{
+		{name: "override only", uid: "privacy-override", master: carolAtt, override: bobAtt, wantRecurrence: true},
+		{name: "excluded override", uid: "privacy-exdate", master: bobAtt, override: carolAtt, wantRule: true, wantException: true},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			e := newSchedEnv(t, nil)
+			st, response, _ := e.alice.req("PUT", "/dav/calendars/alice/main/"+probe.uid+".ics", body(probe.uid, probe.master, probe.override))
+			expect(t, st, 201, response)
+			st, stored, _ := e.bob.req("GET", "/dav/calendars/bob/bobcal/"+probe.uid+".ics", "")
+			expect(t, st, 200, stored)
+			stored = unfold(stored)
+			if got := strings.Contains(stored, "RECURRENCE-ID:"); got != probe.wantRecurrence {
+				t.Errorf("RECURRENCE-ID presence = %v, want %v:\n%s", got, probe.wantRecurrence, stored)
+			}
+			if got := strings.Contains(stored, "RRULE:"); got != probe.wantRule {
+				t.Errorf("RRULE presence = %v, want %v:\n%s", got, probe.wantRule, stored)
+			}
+			if got := strings.Contains(stored, "EXDATE:20260311T100000Z"); got != probe.wantException {
+				t.Errorf("EXDATE presence = %v, want %v:\n%s", got, probe.wantException, stored)
+			}
+			if strings.Count(stored, "BEGIN:VEVENT") != 1 {
+				t.Errorf("delivered component count is not one:\n%s", stored)
+			}
+		})
+	}
+}
+
+func TestDeliveryRejectsRecipientWithoutCalendar(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	bob, err := e.st.UserByName("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calendar, err := e.st.GetCollection(bob.ID, store.KindCalendar, "bobcal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteCollection(calendar.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, body, _ := e.alice.req("PUT", "/dav/calendars/alice/main/no-calendar.ics", invite("no-calendar", "No calendar", "0", "", bobAtt))
+	expect(t, st, 201, body)
+	_, stored, _ := e.alice.req("GET", "/dav/calendars/alice/main/no-calendar.ics", "")
+	has(t, unfold(stored), "SCHEDULE-STATUS=5.1")
+	st, inbox, _ := e.bob.req("PROPFIND", "/dav/calendars/bob/inbox/", `<propfind xmlns="DAV:"><prop><getetag/></prop></propfind>`, "Depth", "1")
+	expect(t, st, 207, inbox)
+	lacks(t, inbox, "itip-")
 }

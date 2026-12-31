@@ -191,10 +191,30 @@ func (tm *textMatch) foldCollation() string {
 	return tm.Collation
 }
 
-func (tm *textMatch) matches(value string) bool {
+func (tm *textMatch) contains(value string) bool {
 	c := tm.foldCollation()
 	a, b := foldFor(c, value), foldFor(c, tm.Text)
-	return strings.Contains(a, b) != (tm.Negate == "yes")
+	return strings.Contains(a, b)
+}
+
+func (tm *textMatch) matches(value string) bool {
+	return tm.contains(value) != (tm.Negate == "yes")
+}
+
+func (tm *textMatch) matchProperty(property *ical.Prop) bool {
+	valueType := property.ValueType()
+	if valueType != ical.ValueText && valueType != ical.ValueDefault {
+		return tm.matches(property.Value)
+	}
+	values, err := property.TextList()
+	if err != nil {
+		return tm.matches(property.Value)
+	}
+	matched := false
+	for _, value := range values {
+		matched = matched || tm.contains(value)
+	}
+	return matched != (tm.Negate == "yes")
 }
 
 // matchComp reports whether component c satisfies filter f (whose name is
@@ -249,7 +269,7 @@ func matchProp(c *ical.Component, pf propFilter) bool {
 	}
 	for i := range props {
 		p := &props[i]
-		if pf.TextMatch != nil && !pf.TextMatch.matches(p.Value) {
+		if pf.TextMatch != nil && !pf.TextMatch.matchProperty(p) {
 			continue
 		}
 		if pf.TimeRange != nil {

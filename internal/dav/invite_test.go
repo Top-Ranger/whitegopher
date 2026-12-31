@@ -65,6 +65,7 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 	}
 	st, body = reply("invite-accepted", `<CS:in-reply-to>`+uid+`</CS:in-reply-to>`)
 	expect(t, st, 200, body)
+	has(t, body, "shared-as", "/dav/calendars/bob/main/")
 	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev.ics", "")
 	expect(t, st, 200, body)
 	has(t, body, "Standup")
@@ -82,6 +83,17 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 	}
 	_, note, _ = a.req("GET", aliceNotes[0], "")
 	has(t, note, "<CS:invite-reply>", "<CS:invite-accepted/>", "<CS:in-reply-to>"+uid+"</CS:in-reply-to>", "<D:href>mailto:bob@example.com</D:href>")
+
+	st, body, _ = b.req("DELETE", "/dav/calendars/bob/main/", "")
+	expect(t, st, 204, body)
+	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev.ics", "")
+	expect(t, st, 404, body)
+	st, body, _ = a.req("GET", "/dav/calendars/alice/main/ev.ics", "")
+	expect(t, st, 200, body)
+	has(t, body, "Standup")
+	_, body, _ = a.req("PROPFIND", "/dav/calendars/alice/main/", inviteProps, "Depth", "0")
+	has(t, body, "<S:invite-declined/>", "<S:read-write/>")
+	lacks(t, body, "<S:invite-accepted/>")
 
 	// Dismissing a notification is a DELETE; sync-collection reports it.
 	_, body, _ = b.req("REPORT", bobNotes, `<d:sync-collection xmlns:d="DAV:"><d:sync-token/><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`)

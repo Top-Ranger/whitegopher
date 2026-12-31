@@ -76,29 +76,65 @@ func (s *Service) forRecipient(fromAddr, toAddr, method string, itip *ical.Calen
 	if method != "REQUEST" && method != "CANCEL" {
 		return itip
 	}
-	org, ok := s.lookup(fromAddr)
-	if !ok || !HidesAttendees(org, s.HideAttendeesDefault, s.HideAttendeesForce) {
-		return itip
-	}
+	org, orgOK := s.lookup(fromAddr)
+	hide := orgOK && HidesAttendees(org, s.HideAttendeesDefault, s.HideAttendeesForce)
 	rcpt, local := s.lookup(toAddr)
+	recipient := normAddr(toAddr)
+	included := func(c *ical.Component) bool {
+		for _, p := range c.Props.Values(ical.PropAttendee) {
+			if normAddr(p.Value) == recipient || local && s.isUser(p.Value, rcpt) {
+				return true
+			}
+		}
+		return false
+	}
 	visible := func(a string) bool {
 		a = normAddr(a)
-		return a == toAddr || a == fromAddr || s.isUser(a, org) || (local && s.isUser(a, rcpt))
+		return a == recipient || a == normAddr(fromAddr) || orgOK && s.isUser(a, org) || local && s.isUser(a, rcpt)
 	}
 	out := ical.NewCalendar()
 	out.Props = itip.Props
+	var excluded []ical.Prop
 	for _, c := range itip.Children {
 		cc := cloneComp(c)
 		if c.Name == ical.CompEvent || c.Name == ical.CompToDo {
-			var keep []ical.Prop
-			for _, p := range cc.Props[ical.PropAttendee] {
-				if visible(p.Value) {
-					keep = append(keep, p)
+			if !included(c) {
+				if rid := c.Props.Get(ical.PropRecurrenceID); rid != nil {
+					ex := *rid
+					ex.Name = ical.PropExceptionDates
+					ex.Params = cloneParams(rid.Params)
+					ex.Params.Del("RANGE")
+					excluded = append(excluded, ex)
 				}
+				continue
 			}
-			cc.Props[ical.PropAttendee] = keep
+			if hide {
+				var keep []ical.Prop
+				for _, p := range cc.Props[ical.PropAttendee] {
+					if visible(p.Value) {
+						keep = append(keep, p)
+					}
+				}
+				cc.Props[ical.PropAttendee] = keep
+			}
 		}
 		out.Children = append(out.Children, cc)
+	}
+	for _, master := range out.Children {
+		if master.Name != ical.CompEvent && master.Name != ical.CompToDo || ridKey(master) != "" || !included(master) {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, p := range master.Props.Values(ical.PropExceptionDates) {
+			seen[p.Value] = true
+		}
+		for i := range excluded {
+			ex := excluded[i]
+			if !seen[ex.Value] {
+				master.Props.Add(&ex)
+				seen[ex.Value] = true
+			}
+		}
 	}
 	return out
 }
@@ -189,7 +225,6 @@ func parseSched(data []byte) *schedObject {
 		return nil
 	}
 	o := &schedObject{cal: cal}
-	hasAttendee := false
 	for _, c := range schedulable(cal) {
 		if c.Name != ical.CompEvent && c.Name != ical.CompToDo {
 			return nil
@@ -201,9 +236,8 @@ func parseSched(data []byte) *schedObject {
 		if o.organizer == nil {
 			o.organizer = c.Props.Get(ical.PropOrganizer)
 		}
-		hasAttendee = hasAttendee || len(c.Props.Values(ical.PropAttendee)) > 0
 	}
-	if o.uid == "" || o.organizer == nil || !hasAttendee {
+	if o.uid == "" || o.organizer == nil || len(o.comps) == 0 {
 		return nil
 	}
 	return o
@@ -346,7 +380,7 @@ func (s *Service) organizerPut(u store.User, old, nw *schedObject) []byte {
 			}
 		}
 		if len(removed) > 0 {
-			cancel := s.cancelCalendar(old)
+			cancel := s.cancelCalendar(old, false)
 			for _, a := range removed {
 				s.deliver(orgAddr, a, "CANCEL", cancel)
 			}
@@ -376,14 +410,17 @@ func (s *Service) organizerPut(u store.User, old, nw *schedObject) []byte {
 }
 
 // cancelCalendar builds a METHOD:CANCEL message for o.
-func (s *Service) cancelCalendar(o *schedObject) *ical.Calendar {
+func (s *Service) cancelCalendar(o *schedObject, whole bool) *ical.Calendar {
 	cancel := newCalendar("CANCEL")
-	seq := maxSequence(o.comps) + 1
 	for _, c := range o.cal.Children {
 		cc := cloneComp(c)
 		if cc.Name != ical.CompTimezone {
-			setProp(cc, newProp(ical.PropStatus, "CANCELLED"))
-			setProp(cc, newProp(ical.PropSequence, strconv.Itoa(seq)))
+			if whole {
+				setProp(cc, newProp(ical.PropStatus, "CANCELLED"))
+			} else {
+				cc.Props.Del(ical.PropStatus)
+			}
+			setProp(cc, newProp(ical.PropSequence, strconv.Itoa(sequenceOf(cc)+1)))
 			setProp(cc, newProp(ical.PropDateTimeStamp, utc(s.now())))
 		}
 		cancel.Children = append(cancel.Children, cc)
@@ -498,12 +535,9 @@ func (s *Service) attendeePut(u store.User, old, nw *schedObject) []byte {
 			status = s.sendReply(u, nw, all, "")
 		}
 	}
-	if force == "" {
-		return nil
-	}
 	// Rewrite the stored copy: the force-send parameter is consumed, and an
 	// unrecognized value is reported with status 2.3 (RFC 6638 7.2/7.3).
-	if force != "REPLY" {
+	if force != "" && force != "REPLY" {
 		status = StatusIgnoredParam
 	}
 	changed2 := false
@@ -534,8 +568,12 @@ func (s *Service) sendReply(u store.User, o *schedObject, comps []*ical.Componen
 	var from string
 	for _, c := range comps {
 		rc := ical.NewComponent(c.Name)
-		for _, name := range []string{ical.PropUID, ical.PropSequence, ical.PropRecurrenceID, ical.PropOrganizer,
-			ical.PropSummary, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDue} {
+		for _, name := range []string{
+			ical.PropUID, ical.PropSequence, ical.PropRecurrenceID, ical.PropOrganizer,
+			ical.PropSummary, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropDue,
+			ical.PropClass, ical.PropDescription, ical.PropGeo, ical.PropLocation, ical.PropPriority,
+			ical.PropRecurrenceRule, ical.PropStatus, ical.PropURL,
+		} {
 			for _, p := range c.Props.Values(name) {
 				cp := p
 				cp.Params = ical.Params{}
@@ -581,7 +619,7 @@ func (s *Service) ProcessDelete(u store.User, oldData []byte, noReply bool) {
 	if s.isUser(old.organizer.Value, u) {
 		orgAddr := normAddr(old.organizer.Value)
 		addrs, props := old.attendees()
-		cancel := s.cancelCalendar(old)
+		cancel := s.cancelCalendar(old, true)
 		for _, a := range addrs {
 			if a == orgAddr || s.isUser(a, u) || !scheduleAgentServer(props[a]) {
 				continue
@@ -660,6 +698,14 @@ func stripSchedulingParams(itip *ical.Calendar) *ical.Calendar {
 	return out
 }
 
+func stampMessage(itip *ical.Calendar, now time.Time) *ical.Calendar {
+	out := &ical.Calendar{Component: cloneComp(itip.Component)}
+	for _, c := range schedulable(out) {
+		setProp(c, newProp(ical.PropDateTimeStamp, utc(now)))
+	}
+	return out
+}
+
 func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) string {
 	itip = s.forRecipient(fromAddr, toAddr, method, stripSchedulingParams(itip))
 	if to, ok := s.lookup(toAddr); ok {
@@ -684,6 +730,7 @@ func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 			slog.Warn("iMIP delivery refused: sender over the hourly email limit", "from", fromAddr, "to", toAddr)
 			return StatusUnavailable
 		}
+		itip = stampMessage(itip, s.now())
 		if err := s.Mail.Send(Message{To: strings.TrimPrefix(toAddr, "mailto:"), From: strings.TrimPrefix(fromAddr, "mailto:"),
 			Method: method, ICS: encode(itip), Summary: summaryOf(itip)}); err != nil {
 			slog.Error("iMIP delivery", "to", toAddr, "err", err)
@@ -694,10 +741,35 @@ func (s *Service) deliver(fromAddr, toAddr, method string, itip *ical.Calendar) 
 	return StatusInvalidUser
 }
 
+func decodeTextValue(value string) string {
+	var out strings.Builder
+	escaped := false
+	for _, r := range value {
+		if escaped {
+			if r == 'n' || r == 'N' {
+				out.WriteByte('\n')
+			} else {
+				out.WriteRune(r)
+			}
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		out.WriteRune(r)
+	}
+	if escaped {
+		out.WriteByte('\\')
+	}
+	return out.String()
+}
+
 func summaryOf(cal *ical.Calendar) string {
 	for _, c := range schedulable(cal) {
 		if v := getValue(c, ical.PropSummary); v != "" {
-			return v
+			return decodeTextValue(v)
 		}
 	}
 	return ""
@@ -712,8 +784,22 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 	// A REQUEST or CANCEL may only touch a copy that came from the same
 	// organizer: otherwise anyone who knows a UID could rewrite or cancel
 	// another user's event, including one that user organizes.
-	if (method == "REQUEST" || method == "CANCEL") && !s.mayUpdateFrom(to, uid, fromAddr) {
+	if (method == "REQUEST" || method == "ADD" || method == "CANCEL") && !s.mayUpdateFrom(to, uid, fromAddr) {
 		return errNotOrganizer
+	}
+	_, existing, ferr := s.Store.FindByUID(to.ID, uid)
+	if ferr != nil && !errors.Is(ferr, store.ErrNotFound) {
+		return ferr
+	}
+	if ferr == nil {
+		if err := validateRevisionUpdate(existing.Data, itip); err != nil {
+			return err
+		}
+	}
+	if (method == "REQUEST" || method == "ADD" || method == "CANCEL") && errors.Is(ferr, store.ErrNotFound) {
+		if _, err := s.Store.DefaultCalendar(to, comps[0].Name); err != nil {
+			return err
+		}
 	}
 	inbox, err := s.Store.Inbox(to.ID)
 	if err != nil {
@@ -726,15 +812,16 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 		return err
 	}
 	sum := sha1.Sum([]byte(uid + "|" + fromAddr))
-	data := encode(itip)
+	data := encode(stampMessage(itip, s.now()))
 	if err := s.putRaw(inbox, "itip-"+hex.EncodeToString(sum[:10])+"-"+tag+".ics", uid, comps[0].Name, data); err != nil {
 		return err
 	}
-	_, _, ferr := s.Store.FindByUID(to.ID, uid)
 	had := ferr == nil
 	switch method {
 	case "REQUEST":
 		err = s.applyRequest(to, itip)
+	case "ADD":
+		err = s.applyAdd(to, itip)
 	case "CANCEL":
 		err = s.applyCancel(to, itip)
 	case "REPLY":
@@ -756,19 +843,20 @@ func (s *Service) putRaw(c store.Collection, uri, uid, component string, data []
 	return err
 }
 
-// putScheduled stores a scheduling object changed by the server (an
-// invitation, cancellation or reply was applied), which gives it a new
-// Schedule-Tag.
-func (s *Service) putScheduled(c store.Collection, uri, uid, component string, data []byte) error {
-	tag, err := NewScheduleTag()
-	if err != nil {
-		return err
+// putScheduled stores a scheduling object changed by the server.
+func (s *Service) putScheduled(c store.Collection, uri, uid, component string, data []byte, keepTag bool) error {
+	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component}
+	if !keepTag {
+		tag, err := NewScheduleTag()
+		if err != nil {
+			return err
+		}
+		o.ScheduleTag = tag
 	}
-	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, ScheduleTag: tag}
 	if p, bad := index.Calendar(data, strings.Split(c.Components, ",")); bad == "" {
 		o.FirstOcc, o.LastOcc = p.First, p.Last
 	}
-	_, err = s.Store.PutObject(o, store.PutCond{AllowDupUID: true})
+	_, err := s.Store.PutObject(o, store.PutCond{AllowDupUID: true, KeepScheduleTag: keepTag})
 	return err
 }
 

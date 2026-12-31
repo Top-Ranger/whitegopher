@@ -277,12 +277,25 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 	var changes []change
 	updated, failed := c, false
 	var newDefault *string
+	notifyChanged := false
+	var notifyEnabled *bool
 	apply := func(items []propItem, remove bool) {
 		for _, it := range items {
 			known, ok := applyProp(&updated, it, remove)
 			errXML := ""
 			st := http.StatusOK
-			if c.Special == store.SpecialInbox && it.XMLName == cal("schedule-default-calendar-URL") {
+			if c.Special == "" && c.Kind == store.KindCalendar && it.XMLName == cs("notify-changes") {
+				known, ok = true, true
+				notifyChanged = true
+				notifyEnabled = nil
+				if !remove {
+					ok = strings.TrimSpace(it.Text) == "" && len(it.Children) == 1 && (it.Children[0].XMLName == cs("true") || it.Children[0].XMLName == cs("false")) && strings.TrimSpace(it.Children[0].Text) == ""
+					if ok {
+						enabled := it.Children[0].XMLName == cs("true")
+						notifyEnabled = &enabled
+					}
+				}
+			} else if c.Special == store.SpecialInbox && it.XMLName == cal("schedule-default-calendar-URL") {
 				// RFC 6638 9.2: an href that does not reference a valid
 				// calendar collection fails valid-schedule-default-calendar-URL
 				// with 403.
@@ -332,10 +345,15 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, u store.User,
 		var err error
 		if newDefault != nil {
 			err = s.Store.SetDefaultCalendar(u.ID, *newDefault)
-		} else if c.Access != "" {
-			err = s.Store.UpdateShareProps(c.ShareID, updated.DisplayName, updated.Color, updated.SortOrder, updated.Transparent)
-		} else if c.Special == "" {
-			err = s.Store.UpdateCollection(updated)
+		} else {
+			if notifyChanged {
+				err = s.Store.SetNotifyChanges(c.ID, u.ID, notifyEnabled)
+			}
+			if err == nil && c.Access != "" {
+				err = s.Store.UpdateShareProps(c.ShareID, updated.DisplayName, updated.Description, updated.Color, updated.SortOrder, updated.Transparent)
+			} else if err == nil && c.Special == "" {
+				err = s.Store.UpdateCollection(updated)
+			}
 		}
 		if err != nil {
 			s.fail(w, r, err)
@@ -421,6 +439,11 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		s.fail(w, r, err)
 		return
 	}
+	o, err = s.objectForUser(u, c, o)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if c.Kind == store.KindAddressBook && c.Special == "" &&
 		!acceptsVCardVersion(r.Header.Get("Accept"), cardVersion(o.Data)) {
 		// RFC 6352 5.1: the requested version cannot be converted from
@@ -470,11 +493,11 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		http.Error(w, "this collection is filled by the server", http.StatusForbidden)
 		return
 	}
-	if c.Access == store.AccessRead {
+	isCal := c.Kind == store.KindCalendar
+	if c.Access == store.AccessRead && !isCal {
 		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
 		return
 	}
-	isCal := c.Kind == store.KindCalendar
 	// The Content-Type is required: without it the media type is unknown, so
 	// the supported-calendar-data / supported-address-data precondition cannot
 	// be verified. text/x-vcard is accepted as a legacy alias for vCard.
@@ -534,6 +557,13 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	} else {
 		p, bad = index.Card(data)
 	}
+	if bad != "" && isCal {
+		if actor, actorErr := s.actorFor(u, c); actorErr == nil {
+			if existing, getErr := s.Store.GetObject(c.ID, t.uri); getErr == nil && s.sched().AllowsMissingDTSTAMP(actor, existing.Data, data) {
+				p, bad = index.CalendarWithOptionalDTSTAMP(data, strings.Split(c.Components, ","))
+			}
+		}
+	}
 	if bad != "" {
 		writeError(w, http.StatusForbidden, bad)
 		return
@@ -559,12 +589,16 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		s.fail(w, r, err)
 		return
 	}
+	if c.Access != "" && isCal && !s.sharedOrganizerValid(actor, data) {
+		writeError(w, http.StatusForbidden, "<C:valid-organizer/>")
+		return
+	}
 	var oldData []byte
 	var prev store.Object
-	// The previous object is needed for scheduling classification and for
-	// the RFC 4791 5.3.2.1 / RFC 6352 6.3.2.1 no-uid-conflict precondition:
-	// an overwrite MUST NOT change the UID of the existing resource.
-	if existing, err := s.Store.GetObject(c.ID, t.uri); err == nil {
+	sharedCalendar := isCal && c.Access != ""
+	variantData := data
+	existing, getErr := s.Store.GetObject(c.ID, t.uri)
+	if getErr == nil {
 		prev, oldData = existing, existing.Data
 		if existing.UID != "" && p.UID != "" && existing.UID != p.UID {
 			ns := "C"
@@ -575,16 +609,74 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 			writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
 			return
 		}
+		if sharedCalendar {
+			current, currentErr := s.objectForUser(u, c, existing)
+			if currentErr != nil {
+				s.fail(w, r, currentErr)
+				return
+			}
+			sharedSame := sharedCalendarDataEqual(current.Data, data)
+			if c.Access == store.AccessRead && !sharedSame {
+				writeError(w, http.StatusForbidden, "<D:need-privileges/>")
+				return
+			}
+			if sharedSame {
+				if cond.IfNoneMatch != nil && cond.IfNoneMatch(current.ETag) || cond.IfMatch != nil && !cond.IfMatch(current.ETag) {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				if h := r.Header.Get("If-Schedule-Tag-Match"); h != "" && !etagMatcher(h)(current.ScheduleTag) {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				etag := index.ETag(data)
+				if err := s.Store.PutUserObject(c.ID, t.uri, u.ID, etag, data); err != nil {
+					s.fail(w, r, err)
+					return
+				}
+				w.Header().Set("ETag", `"`+etag+`"`)
+				if current.ScheduleTag != "" {
+					w.Header().Set("Schedule-Tag", `"`+current.ScheduleTag+`"`)
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+	} else if !errors.Is(getErr, store.ErrNotFound) {
+		s.fail(w, r, getErr)
+		return
+	}
+	if sharedCalendar && c.Access == store.AccessRead && oldData == nil {
+		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
+		return
+	}
+	var variants []store.UserObject
+	if isCal {
+		variants, err = s.Store.ListUserObjects(c.ID, t.uri)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if sharedCalendar {
+		data, err = mergeSharingPrivate(data, oldData)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		o.Data = data
+		o.ETag = index.ETag(data)
 	}
 	// Schedule-Tag (RFC 6638): RFC 6638 3.2.10 requires the tag to change
 	// whenever a scheduling object resource is changed directly via an HTTP
 	// request, so any direct write that alters the stored data advances it
 	// (automatic server-side updates do not come through this path).
 	cond.KeepScheduleTag = true
+	schedulingObject := false
 	if isCal {
-		scheduling, _ := s.sched().Classify(actor, oldData, data)
+		schedulingObject, _ = s.sched().Classify(actor, oldData, data)
 		switch {
-		case !scheduling:
+		case !schedulingObject:
 			cond.KeepScheduleTag = false
 		case oldData == nil || prev.ScheduleTag == "" || !bytes.Equal(oldData, data):
 			tag, terr := sched.NewScheduleTag()
@@ -598,6 +690,23 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	if h := r.Header.Get("If-Schedule-Tag-Match"); h != "" {
 		cond.IfScheduleTag = etagMatcher(h)
+		if isCal && (schedulingObject || prev.ScheduleTag != "") {
+			cond.MergeScheduleTag = func(current store.Object) store.Object {
+				o.Data = s.sched().MergeScheduleTag(actor, current.Data, o.Data)
+				if sharedCalendar {
+					if merged, err := mergeSharingPrivate(o.Data, variantData); err == nil {
+						variantData = merged
+					}
+				}
+				o.ETag = index.ETag(o.Data)
+				if merged, bad := index.Calendar(o.Data, strings.Split(c.Components, ",")); bad == "" {
+					o.UID, o.Component = merged.UID, merged.Component
+					o.FirstOcc, o.LastOcc = merged.First, merged.Last
+				}
+				oldData, prev = current.Data, current
+				return o
+			}
+		}
 	}
 	created, err := s.Store.PutObject(o, cond)
 	var conflict *store.UIDConflictError
@@ -623,7 +732,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		// Implicit scheduling. It may rewrite the stored copy to record
 		// delivery status; then the ETag we would report is stale, so omit it.
 		noReply := strings.EqualFold(strings.TrimSpace(r.Header.Get("Schedule-Reply")), "F")
-		if rewritten := s.sched().ProcessPut(actor, oldData, data, noReply); rewritten != nil {
+		if rewritten := s.sched().ProcessPut(actor, oldData, o.Data, noReply); rewritten != nil {
 			o.Data, o.ETag = rewritten, index.ETag(rewritten)
 			if p, bad := index.Calendar(rewritten, strings.Split(c.Components, ",")); bad == "" {
 				o.FirstOcc, o.LastOcc = p.First, p.Last
@@ -633,6 +742,32 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 				return
 			}
 			o.ETag = ""
+		}
+	}
+	if isCal {
+		if sharedCalendar {
+			variantData, err = mergeSharingPrivate(o.Data, variantData)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+		}
+		if err := s.storeSharingVariants(u, c, t.uri, o.Data, variantData, variants); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if sharedCalendar {
+			o.ETag = index.ETag(variantData)
+		}
+		operation := "updated"
+		if created {
+			operation = "created"
+		}
+		if created || !sharedCalendarDataEqual(oldData, o.Data) {
+			if err := s.sharing().NotifyResourceChange(u, c, t.uri, operation); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 		}
 	}
 	if tag := o.ScheduleTag; tag != "" || (cond.KeepScheduleTag && prev.ScheduleTag != "") {
@@ -649,6 +784,28 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	} else {
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (s *Server) sharedOrganizerValid(owner store.User, data []byte) bool {
+	cal, err := index.Parse(data)
+	if err != nil {
+		return false
+	}
+	for _, component := range cal.Children {
+		for _, property := range component.Props.Values("ORGANIZER") {
+			valid := false
+			for _, address := range s.sched().Addresses(owner) {
+				valid = valid || strings.EqualFold(strings.TrimSpace(property.Value), strings.TrimSpace(address))
+			}
+			if user, ok := s.sched().Lookup(property.Value); ok && user.ID == owner.ID {
+				valid = true
+			}
+			if !valid {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // actorFor returns the user scheduling acts for when u writes to c: the
@@ -719,8 +876,13 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 			http.Error(w, "the scheduling inbox cannot be deleted", http.StatusForbidden)
 			return
 		}
-		if c.Access != "" { // deleting a shared collection leaves the share
-			if err := s.Store.DeleteShare(c.ID, u.ID); err != nil {
+		if c.Access != "" {
+			sh, err := s.Store.ShareFor(c.ID, u.ID)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if err := s.sharing().Answer(u, sh, false); err != nil {
 				s.fail(w, r, err)
 				return
 			}
@@ -779,6 +941,10 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 				return
 			}
 			s.sched().ProcessDelete(actor, oldData, strings.EqualFold(strings.TrimSpace(r.Header.Get("Schedule-Reply")), "F"))
+			if err := s.sharing().NotifyResourceChange(u, c, t.uri, "deleted"); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 		}
 	default:
 		http.Error(w, "cannot delete this resource", http.StatusForbidden)
@@ -807,6 +973,14 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	sourceObj := obj
+	if src.Kind == store.KindCalendar && src.Special == "" {
+		sourceObj, err = s.objectForUser(u, src, obj)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	// RFC 6638 3.2.10: If-Schedule-Tag-Match is a precondition on COPY and
 	// MOVE too, not only on PUT and DELETE.
@@ -853,13 +1027,32 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	}
 	// The destination collection must be of the same kind: an event cannot
 	// live in an address book and vice versa (RFC 4791 4.1, RFC 6352 5.1).
-	if dc.Kind != src.Kind || dc.Special != "" {
+	notificationTransfer := src.Special == store.SpecialNotification && dc.Special == store.SpecialNotification
+	if dc.Kind != src.Kind || (src.Special != "" || dc.Special != "") && !notificationTransfer {
 		http.Error(w, "destination collection has a different resource type", http.StatusForbidden)
 		return
 	}
 	if dc.Access == store.AccessRead {
 		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
 		return
+	}
+	if r.Method == "MOVE" && src.Access != "" && dc.ID != src.ID {
+		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
+		return
+	}
+
+	calendarTransfer := dc.Kind == store.KindCalendar && src.Special == "" && dc.Special == ""
+	sameCollectionMove := r.Method == "MOVE" && dc.ID == src.ID
+	data := sourceObj.Data
+	actorVariant := sourceObj.Data
+	if calendarTransfer && sameCollectionMove {
+		data = obj.Data
+	} else if calendarTransfer && dc.Access != "" {
+		data, err = stripSharingPrivateData(sourceObj.Data)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 
 	overwrite := true
@@ -877,23 +1070,25 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}
-	if !s.withinQuota(w, r, u, dc, dt.uri, int64(len(obj.Data))) {
+	if !s.withinQuota(w, r, u, dc, dt.uri, int64(len(data))) {
 		return
 	}
 
 	// Re-validate the payload against the destination's component set.
 	var p index.Parsed
 	var bad string
-	if dc.Kind == store.KindCalendar {
-		p, bad = index.Calendar(obj.Data, strings.Split(dc.Components, ","))
+	if notificationTransfer {
+		p.UID, p.Component, p.First, p.Last = obj.UID, obj.Component, obj.FirstOcc, obj.LastOcc
+	} else if dc.Kind == store.KindCalendar {
+		p, bad = index.Calendar(data, strings.Split(dc.Components, ","))
 	} else {
-		p, bad = index.Card(obj.Data)
+		p, bad = index.Card(data)
 	}
 	if bad != "" {
 		writeError(w, http.StatusForbidden, bad)
 		return
 	}
-	if dstExists && dstObj.UID != "" && p.UID != "" && dstObj.UID != p.UID {
+	if !notificationTransfer && dstExists && dstObj.UID != "" && p.UID != "" && dstObj.UID != p.UID {
 		// RFC 4791 5.3.2.1: overwriting an existing calendar object resource
 		// with one that has a different UID fails no-uid-conflict.
 		ns := "C"
@@ -905,8 +1100,23 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		return
 	}
 
+	var sourceVariants, destinationVariants []store.UserObject
+	if calendarTransfer {
+		if r.Method == "MOVE" {
+			sourceVariants, err = s.Store.ListUserObjects(src.ID, t.uri)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+		}
+		destinationVariants, err = s.Store.ListUserObjects(dc.ID, dt.uri)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	no := store.Object{
-		CollectionID: dc.ID, URI: dt.uri, UID: p.UID, ETag: index.ETag(obj.Data), Data: obj.Data,
+		CollectionID: dc.ID, URI: dt.uri, UID: p.UID, ETag: index.ETag(data), Data: data,
 		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
 	}
 	if obj.ScheduleTag != "" {
@@ -919,7 +1129,7 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		}
 		no.ScheduleTag = tag
 	}
-	cond := store.PutCond{}
+	cond := store.PutCond{AllowDupUID: notificationTransfer}
 	if r.Method == "MOVE" && dc.ID == src.ID {
 		// Renaming within one collection: the source URI stops existing, so
 		// it must not count as a UID conflict.
@@ -950,6 +1160,39 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if calendarTransfer {
+		if r.Method == "MOVE" {
+			if err := s.Store.DeleteUserObjects(dc.ID, dt.uri); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			for _, variant := range sourceVariants {
+				merged, mergeErr := mergeSharingPrivate(data, variant.Data)
+				if mergeErr != nil {
+					s.fail(w, r, mergeErr)
+					return
+				}
+				if err := s.Store.PutUserObject(dc.ID, dt.uri, variant.UserID, index.ETag(merged), merged); err != nil {
+					s.fail(w, r, err)
+					return
+				}
+			}
+			if dc.Access != "" {
+				merged, mergeErr := mergeSharingPrivate(data, actorVariant)
+				if mergeErr != nil {
+					s.fail(w, r, mergeErr)
+					return
+				}
+				if err := s.Store.PutUserObject(dc.ID, dt.uri, u.ID, index.ETag(merged), merged); err != nil {
+					s.fail(w, r, err)
+					return
+				}
+			}
+		} else if err := s.storeSharingVariants(u, dc, dt.uri, data, actorVariant, destinationVariants); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -1074,7 +1317,7 @@ func (s *Server) outboxPost(w http.ResponseWriter, r *http.Request, u store.User
 // ones that are stored per user.
 func shareeSettable(it propItem) bool {
 	switch it.XMLName {
-	case dav("displayname"), apl("calendar-color"), apl("calendar-order"), cal("schedule-calendar-transp"):
+	case dav("displayname"), apl("calendar-color"), apl("calendar-order"), cal("calendar-description"), cal("schedule-calendar-transp"), cs("notify-changes"):
 		return true
 	}
 	return false
@@ -1123,11 +1366,12 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 	if root == cs("share") {
 		var req struct {
 			Set []struct {
-				Href string    `xml:"DAV: href"`
-				RW   *struct{} `xml:"http://calendarserver.org/ns/ read-write"`
+				Hrefs []string  `xml:"DAV: href"`
+				Read  *struct{} `xml:"http://calendarserver.org/ns/ read"`
+				RW    *struct{} `xml:"http://calendarserver.org/ns/ read-write"`
 			} `xml:"http://calendarserver.org/ns/ set"`
 			Remove []struct {
-				Href string `xml:"DAV: href"`
+				Hrefs []string `xml:"DAV: href"`
 			} `xml:"http://calendarserver.org/ns/ remove"`
 		}
 		if err := xml.Unmarshal(body, &req); err != nil {
@@ -1135,14 +1379,22 @@ func (s *Server) postCollection(w http.ResponseWriter, r *http.Request, u store.
 			return
 		}
 		for _, x := range req.Set {
+			if len(x.Hrefs) != 1 || (x.Read == nil) == (x.RW == nil) {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
 			access := store.AccessRead
 			if x.RW != nil {
 				access = store.AccessReadWrite
 			}
-			changes = append(changes, change{x.Href, access})
+			changes = append(changes, change{x.Hrefs[0], access})
 		}
 		for _, x := range req.Remove {
-			changes = append(changes, change{x.Href, ""})
+			if len(x.Hrefs) != 1 {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			changes = append(changes, change{x.Hrefs[0], ""})
 		}
 	} else {
 		var req struct {
@@ -1240,6 +1492,12 @@ func (s *Server) inviteReply(w http.ResponseWriter, r *http.Request, u store.Use
 	}
 	if err := s.sharing().Answer(u, sh, req.Accepted != nil); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if req.Accepted != nil {
+		w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>`+"\n<S:shared-as"+nsDecl+`>`+hrefXML(s.collHref(areaOf(sh.Kind), u.Username, sh.Slug))+`</S:shared-as>`)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
