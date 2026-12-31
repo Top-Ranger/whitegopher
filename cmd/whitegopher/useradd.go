@@ -18,12 +18,17 @@ func useradd(cfg config.Config, st *store.Store, args []string) error {
 	fs := flag.NewFlagSet("useradd", flag.ContinueOnError)
 	admin := fs.Bool("admin", false, "make the user an administrator")
 	email := fs.String("email", "", "email address (used to match invitation attendees)")
-	cheap := fs.Bool("cheap-argon", false, "hash the password with minimal argon2id parameters (m=8,t=1,p=1); for disposable test accounts such as CI runners only, never for real users")
+	cheap := fs.Bool("insecure-cheap-argon", false, "hash the password with minimal argon2id parameters (m=8,t=1,p=1); for disposable test accounts such as CI runners only, never for real users")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: useradd [-admin] [-email ADDRESS] [-cheap-argon] NAME (password is prompted for, or read from stdin)")
+		return fmt.Errorf("usage: useradd [-admin] [-email ADDRESS] [-insecure-cheap-argon] NAME (password is prompted for, or read from stdin)")
+	}
+	if *cheap {
+		fmt.Fprintln(os.Stderr, "WARNING: -insecure-cheap-argon hashes the password with minimal argon2id parameters (m=8,t=1,p=1).")
+		fmt.Fprintln(os.Stderr, "The resulting hash provides no meaningful protection against offline cracking.")
+		fmt.Fprintln(os.Stderr, "Use only for disposable test accounts (CI runners, local conformance runs), never for real users.")
 	}
 	name := fs.Arg(0)
 	if !auth.ValidUsername(name) {
@@ -35,7 +40,7 @@ func useradd(cfg config.Config, st *store.Store, args []string) error {
 	}
 	hashFn := auth.HashPassword
 	if *cheap {
-		hashFn = auth.HashPasswordCheap
+		hashFn = auth.HashPasswordInsecureCheap
 	}
 	hash, err := hashFn(pw)
 	if err != nil {

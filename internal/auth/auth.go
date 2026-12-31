@@ -37,16 +37,16 @@ const (
 	argonKeyLen  = 32
 )
 
-// Cheap argon2id parameters for throwaway test accounts (CI runners,
+// Insecure cheap argon2id parameters for throwaway test accounts (CI runners,
 // local conformance runs): the smallest memory, time and lane counts the
 // format allows. Every DAV request authenticates, so the default cost
 // dominates a conformance run; these parameters make verification cost
 // microseconds instead. Accounts hashed this way protect nothing and must
 // never be created outside disposable environments.
 const (
-	cheapArgonTime    = 1
-	cheapArgonMemory  = 8 // KiB; argon2 requires at least 8 per lane
-	cheapArgonThreads = 1
+	insecureCheapArgonTime    = 1
+	insecureCheapArgonMemory  = 8 // KiB; argon2 requires at least 8 per lane
+	insecureCheapArgonThreads = 1
 )
 
 // Upper bounds for the parameters of a stored argon2id PHC string. Hashes
@@ -67,10 +67,11 @@ func HashPassword(password string) (string, error) {
 	return hashPassword(password, argonTime, argonMemory, argonThreads)
 }
 
-// HashPasswordCheap returns an argon2id PHC string with the cheap
-// parameters above, for disposable test accounts only.
-func HashPasswordCheap(password string) (string, error) {
-	return hashPassword(password, cheapArgonTime, cheapArgonMemory, cheapArgonThreads)
+// HashPasswordInsecureCheap returns an argon2id PHC string with the cheap
+// parameters above, for disposable test accounts only. The resulting hash
+// provides no meaningful protection; never use it for real users.
+func HashPasswordInsecureCheap(password string) (string, error) {
+	return hashPassword(password, insecureCheapArgonTime, insecureCheapArgonMemory, insecureCheapArgonThreads)
 }
 
 func hashPassword(password string, time, memory uint32, threads uint8) (string, error) {
