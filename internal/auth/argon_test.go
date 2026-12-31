@@ -57,3 +57,31 @@ func TestVerifyArgonRejectsOutOfRangeParameters(t *testing.T) {
 		}
 	}
 }
+
+func TestHashPasswordCheap(t *testing.T) {
+	h, err := HashPasswordCheap("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h, "$argon2id$v=19$m=8,t=1,p=1$") {
+		t.Fatalf("unexpected parameters in %q", h)
+	}
+	if !verifyArgon(h, "pw") || verifyArgon(h, "no") {
+		t.Fatal("round trip failed")
+	}
+	// Distinct salts, and the default cost is unchanged.
+	h2, err := HashPasswordCheap("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h == h2 {
+		t.Fatal("two cheap hashes share a salt")
+	}
+	d, err := HashPassword("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d, "$argon2id$v=19$m=65536,t=2,p=2$") {
+		t.Fatalf("default parameters changed: %q", d)
+	}
+}
