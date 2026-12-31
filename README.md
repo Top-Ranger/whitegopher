@@ -99,10 +99,11 @@ The build fails on any recorded `FAIL`; `SKIP`s are expected and fine — they
 cover optional features (locking, ACL, DeltaV, DASL, ...) that whitegopher
 does not advertise in its `DAV` header. The job creates three throwaway
 users (alice, bob, charlie — the third enables the multi-sharee cases) with
-`useradd -cheap-argon`, which hashes their passwords with the minimal
+`useradd -insecure-cheap-argon`, which hashes their passwords with the minimal
 argon2id parameters (m=8, t=1, p=1): every request authenticates, and the
-default cost would stretch the run past its timeout. `-cheap-argon` is only
-for such disposable accounts, never for real users.
+default cost would stretch the run past its timeout. `-insecure-cheap-argon`
+prints a warning to stderr and is only for such disposable accounts, never for
+real users.
 
 The server stores everything in MySQL/MariaDB. MySQL 8 is tested — the suite
 runs green on MySQL 8.0 — but MariaDB is the database we develop against and

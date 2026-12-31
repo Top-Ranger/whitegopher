@@ -49,19 +49,29 @@ func TestUseraddAdminFlagNoName(t *testing.T) {
 	}
 }
 
-func TestUseraddCheapArgon(t *testing.T) {
+func TestUseraddInsecureCheapArgon(t *testing.T) {
 	st := storetest.New(t)
 	oldStdin := os.Stdin
+	oldStderr := os.Stderr
 	r, w, _ := os.Pipe()
 	os.Stdin = r
-	defer func() { os.Stdin = oldStdin }()
+	rErr, wErr, _ := os.Pipe()
+	os.Stderr = wErr
+	defer func() { os.Stdin = oldStdin; os.Stderr = oldStderr }()
 	go func() {
 		w.WriteString("ci-test-pass-123\n")
 		w.Close()
 	}()
 
-	if err := useradd(config.Default(), st, []string{"-cheap-argon", "ciuser"}); err != nil {
+	if err := useradd(config.Default(), st, []string{"-insecure-cheap-argon", "ciuser"}); err != nil {
 		t.Fatal(err)
+	}
+	wErr.Close()
+	warnBuf := make([]byte, 4096)
+	n, _ := rErr.Read(warnBuf)
+	warning := string(warnBuf[:n])
+	if !strings.Contains(warning, "WARNING") || !strings.Contains(warning, "-insecure-cheap-argon") {
+		t.Fatalf("expected warning on stderr, got %q", warning)
 	}
 	u, err := st.UserByName("ciuser")
 	if err != nil {
