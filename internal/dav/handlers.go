@@ -670,8 +670,10 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		return
 	}
 	if sharedCalendar {
+		var current store.Object
 		if getErr == nil {
-			current, currentErr := s.objectForUser(u, c, existing)
+			var currentErr error
+			current, currentErr = s.objectForUser(u, c, existing)
 			if currentErr != nil {
 				s.fail(w, r, currentErr)
 				return
@@ -709,6 +711,20 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		if c.Access == store.AccessRead {
 			writeError(w, http.StatusForbidden, "<D:need-privileges/>")
 			return
+		}
+		if getErr == nil && (cond.IfNoneMatch != nil || cond.IfMatch != nil) {
+			// The client holds the variant ETag (GET, PROPFIND and REPORT
+			// all return it), so its preconditions apply to the variant,
+			// not the base object. Evaluate them here and let the store
+			// guard on the base ETag instead: a concurrent change to the
+			// shared object still fails with 412.
+			if cond.IfNoneMatch != nil && cond.IfNoneMatch(current.ETag) || cond.IfMatch != nil && !cond.IfMatch(current.ETag) {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			baseETag := existing.ETag
+			cond.IfMatch = func(etag string) bool { return etag == baseETag }
+			cond.IfNoneMatch = nil
 		}
 	}
 	var variants []store.UserObject
@@ -1219,6 +1235,24 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 		// it must not count as a UID conflict.
 		cond.IgnoreUIDURI = t.uri
 	}
+	// If-Match on a MOVE names the source the client last saw. On a shared
+	// calendar that is the per-user variant, not the base object: evaluate
+	// it against the variant ETag before anything is written, and let the
+	// store guard the source delete on the base ETag read above.
+	var moveIfMatch func(string) bool
+	if r.Method == "MOVE" {
+		if h := r.Header.Get("If-Match"); h != "" {
+			moveIfMatch = etagMatcher(h)
+			if src.Access != "" && src.Kind == store.KindCalendar && src.Special == "" {
+				if !moveIfMatch(sourceObj.ETag) {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				baseETag := obj.ETag
+				moveIfMatch = func(etag string) bool { return etag == baseETag }
+			}
+		}
+	}
 	created, err := s.Store.PutObject(no, cond)
 	var conflict *store.UIDConflictError
 	switch {
@@ -1236,11 +1270,7 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	}
 
 	if r.Method == "MOVE" {
-		var m func(string) bool
-		if h := r.Header.Get("If-Match"); h != "" {
-			m = etagMatcher(h)
-		}
-		if err := s.Store.DeleteObject(src.ID, t.uri, m); errors.Is(err, store.ErrPrecondition) {
+		if err := s.Store.DeleteObject(src.ID, t.uri, moveIfMatch); errors.Is(err, store.ErrPrecondition) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {

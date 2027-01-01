@@ -161,3 +161,96 @@ func TestSharedReadOnlyPutGate(t *testing.T) {
 	_, body, _ = a.req("GET", "/dav/calendars/alice/main/gate.ics", "")
 	has(t, body, "SUMMARY:Updated")
 }
+
+// PUT that changes shared data on a shared calendar evaluates If-Match and
+// If-None-Match against the sharee's variant ETag, not the base object's.
+func TestSharedPutPreconditionsUseVariantETag(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a, b := e.alice, e.bob
+	st, body, _ := a.req("PUT", "/dav/calendars/alice/main/putpre.ics", invite("putpre", "Original", "0", "TRANSP:OPAQUE\r\n"+ownerAlarm))
+	expect(t, st, 201, body)
+	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", shareBody("set", "mailto:bob@example.com", "<CS:read-write/>"), "Content-Type", "application/xml")
+	expect(t, st, 200, body)
+
+	_, _, ha := a.req("GET", "/dav/calendars/alice/main/putpre.ics", "")
+	ownerETag := getETag(t, ha)
+	st, body, hb := b.req("GET", "/dav/calendars/bob/main/putpre.ics", "")
+	expect(t, st, 200, body)
+	bobETag := getETag(t, hb)
+	if ownerETag == bobETag {
+		t.Fatal("test setup: owner and sharee ETags must differ (private data projection)")
+	}
+	changed := invite("putpre", "Changed", "0", "TRANSP:OPAQUE\r\n"+ownerAlarm)
+
+	// A wrong ETag fails and leaves the object alone.
+	st, body, _ = b.req("PUT", "/dav/calendars/bob/main/putpre.ics", changed, "If-Match", `"nope"`)
+	expect(t, st, 412, body)
+
+	// The base ETag is not the sharee's ETag and must not satisfy If-Match.
+	st, body, _ = b.req("PUT", "/dav/calendars/bob/main/putpre.ics", changed, "If-Match", `"`+ownerETag+`"`)
+	expect(t, st, 412, body)
+	_, body, _ = a.req("GET", "/dav/calendars/alice/main/putpre.ics", "")
+	has(t, body, "SUMMARY:Original")
+	lacks(t, body, "SUMMARY:Changed")
+
+	// The variant ETag the sharee holds satisfies If-Match.
+	st, body, _ = b.req("PUT", "/dav/calendars/bob/main/putpre.ics", changed, "If-Match", `"`+bobETag+`"`)
+	expect(t, st, 204, body)
+	_, body, _ = a.req("GET", "/dav/calendars/alice/main/putpre.ics", "")
+	has(t, body, "SUMMARY:Changed")
+
+	// If-None-Match with the current variant ETag fails the precondition.
+	_, _, hb = b.req("GET", "/dav/calendars/bob/main/putpre.ics", "")
+	bobETag2 := getETag(t, hb)
+	st, body, _ = b.req("PUT", "/dav/calendars/bob/main/putpre.ics", invite("putpre", "Again", "0", "TRANSP:OPAQUE\r\n"+ownerAlarm), "If-None-Match", `"`+bobETag2+`"`)
+	expect(t, st, 412, body)
+	_, body, _ = a.req("GET", "/dav/calendars/alice/main/putpre.ics", "")
+	has(t, body, "SUMMARY:Changed")
+	lacks(t, body, "SUMMARY:Again")
+}
+
+// MOVE within a shared calendar evaluates the source If-Match against the
+// sharee's variant ETag, before anything is written.
+func TestSharedMoveIfMatchUsesVariantETag(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a, b := e.alice, e.bob
+	st, body, _ := a.req("PUT", "/dav/calendars/alice/main/movepre.ics", invite("movepre", "Original", "0", "TRANSP:OPAQUE\r\n"+ownerAlarm))
+	expect(t, st, 201, body)
+	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", shareBody("set", "mailto:bob@example.com", "<CS:read-write/>"), "Content-Type", "application/xml")
+	expect(t, st, 200, body)
+
+	_, _, ha := a.req("GET", "/dav/calendars/alice/main/movepre.ics", "")
+	ownerETag := getETag(t, ha)
+	st, body, hb := b.req("GET", "/dav/calendars/bob/main/movepre.ics", "")
+	expect(t, st, 200, body)
+	bobETag := getETag(t, hb)
+	if ownerETag == bobETag {
+		t.Fatal("test setup: owner and sharee ETags must differ (private data projection)")
+	}
+	const dst = "/dav/calendars/bob/main/moved.ics"
+
+	// A wrong ETag fails before anything is written.
+	st, body, _ = b.req("MOVE", "/dav/calendars/bob/main/movepre.ics", "", "Destination", dst, "If-Match", `"nope"`)
+	expect(t, st, 412, body)
+	st, body, _ = b.req("GET", "/dav/calendars/bob/main/movepre.ics", "")
+	expect(t, st, 200, body)
+	st, body, _ = b.req("GET", dst, "")
+	expect(t, st, 404, body)
+
+	// The base ETag must not satisfy the sharee's If-Match either.
+	st, body, _ = b.req("MOVE", "/dav/calendars/bob/main/movepre.ics", "", "Destination", dst, "If-Match", `"`+ownerETag+`"`)
+	expect(t, st, 412, body)
+	st, body, _ = b.req("GET", "/dav/calendars/bob/main/movepre.ics", "")
+	expect(t, st, 200, body)
+	st, body, _ = b.req("GET", dst, "")
+	expect(t, st, 404, body)
+
+	// The variant ETag the sharee holds satisfies If-Match.
+	st, body, _ = b.req("MOVE", "/dav/calendars/bob/main/movepre.ics", "", "Destination", dst, "If-Match", `"`+bobETag+`"`)
+	expect(t, st, 201, body)
+	st, body, _ = b.req("GET", "/dav/calendars/bob/main/movepre.ics", "")
+	expect(t, st, 404, body)
+	st, body, _ = b.req("GET", dst, "")
+	expect(t, st, 200, body)
+	has(t, body, "SUMMARY:Original")
+}
