@@ -40,7 +40,7 @@ jobs:
       - name: Targeted race tests
         env:
           WHITEGOPHER_TEST_SKIP_DB: "1"
-        run: go test -race ./internal/dav ./internal/icaltime ./internal/store ./internal/server
+        run: go test -race ./internal/dav ./internal/icaltime ./internal/store ./internal/server ./internal/obs
 
   # Black-box conformance run: caldavtest (Top-Ranger/caldavtest) against a
   # live server. Any FAIL fails the build; SKIPs are fine (optional features

@@ -143,9 +143,11 @@ passes.
   documentation no longer describes phase 1 as merely proposed.
 - Current status: `19d.8` is enabled and passes with an explicit CI PASS check;
   `19d.26` remains excluded. Metrics, static/race gates, binary/candidate
-  measurements, and automated fixtures are being verified. Real-client rows are
-  explicitly **Not run** in [timezone-results.md](client-testing/timezone-results.md),
-  so this package is not complete and phase 1 is not client-verified.
+  measurements, and automated fixtures pass in
+  [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528).
+  Real-client rows are explicitly **Not run** in
+  [timezone-results.md](client-testing/timezone-results.md), so this package is
+  not complete and phase 1 is not client-verified.
 
 #### Later work packages
 

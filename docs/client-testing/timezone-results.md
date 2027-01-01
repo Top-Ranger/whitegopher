@@ -10,9 +10,10 @@ The supported semantics and their limits are defined in
 |---|---|---|
 | `19d.8-floating-time-filter-timezone`, including exact href sets | PASS | [CI run 53217803987](https://github.com/Top-Ranger/whitegopher/actions/runs/53217803987) |
 | DST gap/fold, DATE spans, recurrence, and nominal duration (`19d.35`–`19d.35c`) | PASS | [CI run 53215676259](https://github.com/Top-Ranger/whitegopher/actions/runs/53215676259) |
-| Seeded floating/DATE/IANA/Windows fixtures over HTTP | Pending final WP8 run | `TestClientTimezoneFixtures` |
-| Candidate counts, incomplete evaluations, duration, and TZID label safety | Pending final WP8 run | `TestCalendarQueryTimezoneMetrics` |
-| Outlook/Exchange-style `W. Europe Standard Time` fixture | Pending final WP8 run | `windows-exchange.ics` in `TestClientTimezoneFixtures`; this is not a real Outlook test |
+| Seeded floating/DATE/IANA/Windows fixtures over HTTP | PASS | [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528), `TestClientTimezoneFixtures` |
+| Candidate counts, incomplete evaluations, duration, and TZID label safety | PASS | [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528), `TestCalendarQueryTimezoneMetrics` |
+| Static build, host independence, and targeted race tests | PASS | [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528); the metrics package also passed locally with `go test -race ./internal/obs` |
+| Outlook/Exchange-style `W. Europe Standard Time` fixture | PASS (automated only) | [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528), `windows-exchange.ics` in `TestClientTimezoneFixtures`; this is not a real Outlook test |
 
 `19d.26-time-range-component-matrix` remains excluded. Arbitrary custom
 DST-bearing `VTIMEZONE` rules, expansion/free-busy conversion, and the full

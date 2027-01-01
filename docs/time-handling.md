@@ -624,7 +624,7 @@ Static size was measured with Go 1.27.5 on linux/amd64 using
 |---|---:|---:|
 | `main` (`4443119`) | 12,607,648 | — |
 | WP7 (`80978cf`) | 13,185,184 | 577,536 |
-| WP8 metrics | 13,189,280 | 581,632 |
+| WP8 metrics (`1dfaf09`) | 13,189,280 | 581,632 |
 
 WP8 metrics add 4,096 bytes over WP7. The embedded IANA ZIP is 408,467 bytes.
 These are exact measurements for this toolchain and flag set, not a promise for
@@ -704,7 +704,8 @@ below; steps 1–7 are complete:
 5. Add safe backfill and the version-aware SQL prefilter. **(Completed in work package 5.)**
 6. Parse query and collection timezone context. **(Completed in work package 6.)**
 7. Connect the shared evaluator to `calendar-query` filtering. **(Completed in work package 7.)**
-8. Pass `19d.8`, client tests, and the phase-1 release gate. **`19d.8` passes; real-client evidence and release approval are pending.**
+8. Pass `19d.8`, client tests, and the phase-1 release gate.
+   **`19d.8` and the automated gates pass; real-client evidence and release approval are pending.**
 
 Query-timezone parsing depended only on step 2 and could proceed in parallel
 with steps 3–5. Index writes, backfill, prefiltering, and filtering are separate
