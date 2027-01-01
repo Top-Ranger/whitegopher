@@ -1,9 +1,10 @@
 # Time handling architecture
 
-**Status: work packages 1–4 implemented; remaining work proposed.** Production
-query filtering and the SQL prefilter have not changed. This document records
-the target design and the completed data, resolution, recurrence, occurrence
-index, and writer packages.
+**Status: work packages 1–5 implemented; remaining work proposed.** Production
+query filtering has not changed; the occurrence SQL prefilter is version-aware
+and old rows are backfilled in the background. This document records the target
+design and the completed data, resolution, recurrence, index, and writer
+packages.
 
 ## 1. Decision
 
@@ -68,8 +69,8 @@ review and regression isolation unnecessarily difficult.
   own UTC recurrence paths. Leaving them unchanged while advertising universal
   timezone support would produce inconsistent client behavior.
 - `internal/store/objects.go` uses persisted `first_occ`/`last_occ` values as a
-  SQL prefilter. WP4 adds row versions; WP5 must make the prefilter
-  version-aware and backfill old rows before the release train can ship.
+  SQL prefilter. WP5 makes every mismatched version a candidate and backfills
+  old rows; precise query evaluation remains a WP7 change.
 - Fixed-offset parsing was private to validation. It now belongs to the shared
   resolver, and recurrence-ID validation uses the same evaluator as indexing.
 
@@ -479,13 +480,26 @@ AND (time_index_version <> ? OR first_occ IS NULL OR first_occ <= ?)
 ```
 
 Using `<>`, rather than only `<`, also makes downgrades safe. WP5 implements
-this prefilter; WP4 deliberately leaves the existing query path unchanged.
+this prefilter; precise query evaluation remains a WP7 change.
 
-WP5 also starts a bounded background reindexer after migrations so the server
-can serve immediately. Process old rows in small batches and update with a compare-and-swap
-on the old version so a concurrent write is not overwritten. Failure leaves the
-row at its old version, preserving correct but slower queries; it must never
-mark an unevaluated row current.
+`server.Run` starts `Store.RunTimeIndexReindexer` after `store.Open` has run
+migrations, and joins the worker during shutdown. CLI import/export and other
+maintenance commands do not start the worker. The worker processes at most 50
+rows per batch, pauses 25 ms between full batches and one minute between passes.
+Keyset pagination by object ID ensures a permanently invalid row cannot block
+later rows in the same pass; the next pass retries it. Only versions older than
+`CurrentIndexVersion` are selected, so a newer binary's rows are never
+downgraded.
+
+Each update is a single compare-and-swap statement keyed by both object ID and
+the version read by the batch (`WHERE id = ? AND time_index_version = ?`). A
+concurrent write therefore wins instead of having its data or metadata
+overwritten. Reindexing does not add sync changes or advance `updated_at`.
+Validation failures leave
+the row at its old version with its old bounds. Successfully validated objects
+may receive current-version conservative `NULL` bounds; address books and XML
+notifications are explicitly not occurrence-indexed and receive current `NULL`
+metadata instead.
 
 Increment the index version whenever evaluator semantics, the vendored IANA
 ZIP, or CLDR mappings can change bounds. This is a release checklist item. Changing a
@@ -624,13 +638,13 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; steps 1–4 are complete:
+below; steps 1–5 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives. **(Completed in work package 2.)**
 3. Add recurrence and duration evaluation. **(Completed in work package 3.)**
 4. Version the index and convert every writer. **(Completed in work package 4.)**
-5. Add safe backfill and the version-aware SQL prefilter.
+5. Add safe backfill and the version-aware SQL prefilter. **(Completed in work package 5.)**
 6. Connect `calendar-query` filtering.
 7. Pass `19d.8`, client tests, and the phase-1 release gate.
 

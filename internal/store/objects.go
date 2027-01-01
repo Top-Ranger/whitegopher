@@ -241,7 +241,8 @@ func (s *Store) deleteObject(collectionID int64, uri string, ifMatch func(etag s
 
 // QueryObjects returns objects with data, optionally narrowed by component
 // and an overlap window in unix seconds. Objects with unknown (NULL) bounds
-// always pass the window, so callers must still evaluate precisely.
+// or a different index version always pass the window, so callers must still
+// evaluate precisely.
 func (s *Store) QueryObjects(collectionID int64, component string, from, to *int64) ([]Object, error) {
 	q := `SELECT ` + objMeta + `, data FROM objects WHERE collection_id = ?`
 	args := []any{collectionID}
@@ -250,12 +251,12 @@ func (s *Store) QueryObjects(collectionID int64, component string, from, to *int
 		args = append(args, component)
 	}
 	if from != nil {
-		q += ` AND (last_occ IS NULL OR last_occ >= ?)`
-		args = append(args, *from)
+		q += ` AND (time_index_version <> ? OR last_occ IS NULL OR last_occ >= ?)`
+		args = append(args, icaltime.CurrentIndexVersion, *from)
 	}
 	if to != nil {
-		q += ` AND (first_occ IS NULL OR first_occ <= ?)`
-		args = append(args, *to)
+		q += ` AND (time_index_version <> ? OR first_occ IS NULL OR first_occ <= ?)`
+		args = append(args, icaltime.CurrentIndexVersion, *to)
 	}
 	rows, err := s.DB.Query(q+` ORDER BY uri`, args...)
 	if err != nil {

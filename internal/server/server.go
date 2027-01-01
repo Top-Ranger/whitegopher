@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -116,6 +117,16 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 	// Shut down gracefully on SIGINT/SIGTERM so in-flight writes finish.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var reindexWG sync.WaitGroup
+	reindexWG.Add(1)
+	go func() {
+		defer reindexWG.Done()
+		st.RunTimeIndexReindexer(ctx)
+	}()
+	defer func() {
+		stop()
+		reindexWG.Wait()
+	}()
 	if days := cfg.Scheduling.InboxRetentionDays; days > 0 {
 		go pruneInbox(ctx, st, days)
 	}
