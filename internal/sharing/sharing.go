@@ -301,7 +301,7 @@ func (s *Service) put(userID int64, uid, kind string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	o := store.Object{CollectionID: nc.ID, URI: uri(uid), UID: uid, ETag: index.ETag(data), Data: data, Component: kind}
+	o := store.Object{CollectionID: nc.ID, URI: uri(uid), UID: uid, ETag: index.ETag(data), Data: data, Component: kind, TimeIndexVersion: index.CurrentIndexVersion}
 	_, err = s.Store.PutObject(o, store.PutCond{AllowDupUID: true})
 	return err
 }

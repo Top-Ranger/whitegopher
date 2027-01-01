@@ -1,8 +1,9 @@
 # Time handling architecture
 
-**Status: work packages 1–3 implemented; remaining work proposed.** Production
-time filtering has not changed. This document records the target design and the
-completed data, resolution, recurrence, override, and duration packages.
+**Status: work packages 1–4 implemented; remaining work proposed.** Production
+query filtering and the SQL prefilter have not changed. This document records
+the target design and the completed data, resolution, recurrence, occurrence
+index, and writer packages.
 
 ## 1. Decision
 
@@ -50,15 +51,15 @@ review and regression isolation unnecessarily difficult.
 | Fork or replace `go-ical` and the recurrence package | Adds maintenance and mixes parser/recurrence migration with timezone semantics | Reject for this phase |
 | Add a Windows-mapping Go package | Possible, but the evaluated modules add maintenance/version risks without removing the need for CLDR notices or semantic tests | Reject; generate a small internal table instead |
 
-## 3. Current problems the design must fix
+## 3. Problems the design fixes
 
 - `go-ical`'s `Prop.DateTime` resolves `TZID` with `time.LoadLocation`; it does
   not resolve an embedded `VTIMEZONE`. Its `RecurrenceSet` accepts only a
   default `*time.Location`.
-- `internal/index/index.go:608` and `internal/index/index.go:683` compute spans
-  and occurrence bounds with `time.UTC`. `occurrenceBounds` receives components
-  after `VTIMEZONE` has been removed, so it lacks the context needed for
-  embedded-zone resolution.
+- The legacy `internal/index/index.go` occurrence bounds used `time.UTC` and
+  received components after `VTIMEZONE` had been removed. WP4 replaces those
+  bounds with the shared evaluator and the full calendar context. The legacy
+  `Span` helper remains for existing filtering paths until WP7.
 - `internal/dav/calfilter.go:222`, `internal/dav/calfilter.go:265`, and
   `internal/dav/calfilter.go:319` repeat UTC parsing and recurrence evaluation.
 - `internal/dav/report.go:376` does not parse the query's `timezone` element.
@@ -66,11 +67,11 @@ review and regression isolation unnecessarily difficult.
 - `internal/dav/caldata.go:237` and `internal/sched/freebusy.go:31` have their
   own UTC recurrence paths. Leaving them unchanged while advertising universal
   timezone support would produce inconsistent client behavior.
-- `internal/store/objects.go:232` uses persisted `first_occ`/`last_occ` values
-  as a SQL prefilter. Old bounds can cause false negatives if the semantics
-  change without a versioned migration.
-- Fixed-offset parsing already exists in `internal/index/validate.go:204`, but
-  it is private to validation and cannot be reused by filtering and indexing.
+- `internal/store/objects.go` uses persisted `first_occ`/`last_occ` values as a
+  SQL prefilter. WP4 adds row versions; WP5 must make the prefilter
+  version-aware and backfill old rows before the release train can ship.
+- Fixed-offset parsing was private to validation. It now belongs to the shared
+  resolver, and recurrence-ID validation uses the same evaluator as indexing.
 
 ## 4. Semantic contract
 
@@ -173,6 +174,8 @@ The public API is expressed in calendar semantics rather than XML or SQL types.
 Work package 2 provides:
 
 ```go
+const CurrentIndexVersion = 2
+
 type Fallback struct {
     Zone   *ical.Component // exactly one parsed VTIMEZONE; nil means UTC
     Source ZoneSource      // query, collection, or none
@@ -436,6 +439,16 @@ fixed-offset bounds do not depend on the collection fallback.
 Aggregate bounds across components conservatively. One unknown component can
 force the corresponding aggregate bound to `NULL`.
 
+WP4 takes the conservative branch for **every** incomplete evaluation: both
+bounds are `NULL`, including for unbounded recurrences and cap exhaustion.
+Partial cap results are never used as authoritative bounds. `VFREEBUSY` also
+remains `NULL`/`NULL` until it has a shared-evaluator occurrence implementation.
+Before indexing, every temporal value must parse and resolve explicitly, so an
+unknown zone on a `RECURRENCE-ID`, `RDATE`, or `EXDATE` cannot leave misleading
+authoritative bounds. This favors correctness and simpler review over candidate
+scan efficiency; a later package can add proven conservative bounds through a
+new index version.
+
 ### 9.2 Version every index row
 
 Add migration `0021_time_index_version.sql` with a non-null
@@ -447,6 +460,17 @@ current version, including PUT, COPY/MOVE, import, scheduling delivery, and
 sharing merges. Unknown bounds may be `NULL`, but the row still records which
 semantics produced them.
 
+`PutObject` also enforces this invariant at the persistence boundary. If the
+supplied version is zero, old, or newer than `CurrentIndexVersion`, it writes
+the current version with both bounds `NULL`; only metadata already marked with
+the current version keeps its bounds. The same normalization runs after a
+schedule-tag merge callback. This makes zero-value writes safe and prevents a
+caller from accidentally relabeling stale bounds as current. Collection COPY
+likewise preserves bounds only when the source row already has the current
+version; otherwise the copied row receives current-version `NULL` bounds.
+Schedule-tag merges and post-PUT scheduling rewrites clear old bounds before
+revalidation and restore them only after successful metadata recomputation.
+
 The SQL prefilter treats **every different version** as a candidate:
 
 ```sql
@@ -454,10 +478,11 @@ AND (time_index_version <> ? OR last_occ IS NULL OR last_occ >= ?)
 AND (time_index_version <> ? OR first_occ IS NULL OR first_occ <= ?)
 ```
 
-Using `<>`, rather than only `<`, also makes downgrades safe.
+Using `<>`, rather than only `<`, also makes downgrades safe. WP5 implements
+this prefilter; WP4 deliberately leaves the existing query path unchanged.
 
-Start a bounded background reindexer after migrations so the server can serve
-immediately. Process old rows in small batches and update with a compare-and-swap
+WP5 also starts a bounded background reindexer after migrations so the server
+can serve immediately. Process old rows in small batches and update with a compare-and-swap
 on the old version so a concurrent write is not overwritten. Failure leaves the
 row at its old version, preserving correct but slower queries; it must never
 mark an unevaluated row current.
@@ -599,12 +624,12 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; steps 1–3 are complete:
+below; steps 1–4 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives. **(Completed in work package 2.)**
 3. Add recurrence and duration evaluation. **(Completed in work package 3.)**
-4. Version the index and convert every writer.
+4. Version the index and convert every writer. **(Completed in work package 4.)**
 5. Add safe backfill and the version-aware SQL prefilter.
 6. Connect `calendar-query` filtering.
 7. Pass `19d.8`, client tests, and the phase-1 release gate.

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 	"github.com/Top-Ranger/whitegopher/internal/storetest"
@@ -43,6 +44,9 @@ func TestResourceChangeNotifications(t *testing.T) {
 		t.Fatalf("got %d resource changes, want 1", len(changes))
 	}
 	change := changes[0]
+	if change.TimeIndexVersion != index.CurrentIndexVersion || change.FirstOcc.Valid || change.LastOcc.Valid {
+		t.Fatalf("notification index metadata = %+v", change)
+	}
 	if !strings.Contains(string(change.Data), "<CS:updated><D:href>/dav/calendars/alice/shared/event.ics</D:href></CS:updated>") {
 		t.Fatalf("unexpected resource-change document:\n%s", change.Data)
 	}

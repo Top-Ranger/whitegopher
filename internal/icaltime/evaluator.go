@@ -6,6 +6,8 @@ import (
 	"github.com/emersion/go-ical"
 )
 
+const CurrentIndexVersion = 2
+
 type ZoneSource uint8
 
 const (

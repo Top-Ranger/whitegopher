@@ -16,14 +16,19 @@ import (
 
 	"github.com/emersion/go-ical"
 	"github.com/emersion/go-vcard"
+
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 )
+
+const CurrentIndexVersion = icaltime.CurrentIndexVersion
 
 // Parsed is the indexed metadata of a validated object.
 type Parsed struct {
-	UID       string
-	Component string
-	First     sql.NullInt64
-	Last      sql.NullInt64
+	UID              string
+	Component        string
+	First            sql.NullInt64
+	Last             sql.NullInt64
+	TimeIndexVersion int
 }
 
 // utf8BOM is stripped before parsing: some clients prefix iCalendar and
@@ -112,6 +117,7 @@ func CalendarWithOptionalDTSTAMP(data []byte, allowed []string) (p Parsed, errIn
 }
 
 func calendar(data []byte, allowed []string, allowMissingDTSTAMP bool) (p Parsed, errInner string) {
+	p.TimeIndexVersion = CurrentIndexVersion
 	if !validUTF8Content(data) {
 		return p, "<C:valid-calendar-data/>" // RFC 5545 3.1: content is UTF-8
 	}
@@ -243,7 +249,7 @@ func calendar(data []byte, allowed []string, allowMissingDTSTAMP bool) (p Parsed
 	if !ok {
 		return p, "<C:supported-calendar-component/>"
 	}
-	p.First, p.Last = occurrenceBounds(main)
+	p.First, p.Last = occurrenceBounds(cal, main)
 	return p, ""
 }
 
@@ -603,80 +609,90 @@ func checkCardStructured(data []byte, version string) bool {
 }
 
 // occurrenceBounds computes unix-second bounds over all components of one
-// object. Anything it cannot determine yields NULL (unknown/unbounded),
-// which keeps the object a candidate for every time-range query.
-func occurrenceBounds(comps []*ical.Component) (first, last sql.NullInt64) {
+// object. Only complete, finite evaluations receive authoritative bounds.
+// Anything else yields NULL so the object remains a candidate for every query.
+func occurrenceBounds(cal *ical.Calendar, comps []*ical.Component) (first, last sql.NullInt64) {
+	evaluator, err := icaltime.NewEvaluator(cal, nil)
+	if err != nil || unindexedTemporalComponents(comps, evaluator) {
+		return first, last
+	}
 	var lo, hi time.Time
-	bounded := true
+	haveBounds := false
 	for _, c := range comps {
-		if c.Name == ical.CompFreeBusy {
-			// RFC 4791 9.9: a VFREEBUSY's busy time is its FREEBUSY
-			// periods, not DTSTART/DTEND (which it may not even have).
-			found := false
-			for _, p := range c.Props.Values(ical.PropFreeBusy) {
-				for _, period := range strings.Split(p.Value, ",") {
-					s, e, ok := ParsePeriod(strings.TrimSpace(period))
-					if !ok {
-						continue
-					}
-					found = true
-					if lo.IsZero() || s.Before(lo) {
-						lo = s
-					}
-					if e.After(hi) {
-						hi = e
-					}
-				}
-			}
-			if !found {
-				return first, last // unknown bounds: candidate for everything
-			}
+		if strings.HasPrefix(c.Name, "X-") || strings.HasPrefix(c.Name, "x-") {
 			continue
 		}
-		start, end, ok := Span(c)
-		if !ok {
-			return first, last
+		if c.Name == ical.CompFreeBusy {
+			return sql.NullInt64{}, sql.NullInt64{}
 		}
-		if lo.IsZero() || start.Before(lo) {
-			lo = start
+		if c.Props.Get(ical.PropRecurrenceID) != nil && hasRecurrenceMaster(comps, c) {
+			continue
 		}
-		if end.After(hi) {
-			hi = end
+		result := evaluator.Occurrences(c, icaltime.Window{})
+		if !result.Complete() {
+			return sql.NullInt64{}, sql.NullInt64{}
 		}
-		if c.Props.Get(ical.PropRecurrenceRule) != nil {
-			ro, err := c.Props.RecurrenceRule()
-			if err != nil {
-				return first, last
+		for _, instance := range result.Instances {
+			if !haveBounds || instance.Start.Before(lo) {
+				lo = instance.Start
 			}
-			switch {
-			case ro.Count > 0 && ro.Count <= 5000:
-				set, err := c.RecurrenceSet(time.UTC)
-				if err != nil || set == nil {
-					return first, last
+			if !haveBounds || instance.End.After(hi) {
+				hi = instance.End
+			}
+			haveBounds = true
+		}
+	}
+	if !haveBounds {
+		return first, last
+	}
+	return sql.NullInt64{Int64: lo.Unix(), Valid: true}, sql.NullInt64{Int64: hi.Unix(), Valid: true}
+}
+
+func unindexedTemporalComponents(comps []*ical.Component, evaluator *icaltime.Evaluator) bool {
+	work := 0
+	for _, c := range comps {
+		if strings.HasPrefix(c.Name, "X-") || strings.HasPrefix(c.Name, "x-") {
+			continue
+		}
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDue, ical.PropRecurrenceID, ical.PropRecurrenceDates, ical.PropExceptionDates} {
+			for _, property := range c.Props.Values(name) {
+				values := []string{property.Value}
+				if name == ical.PropRecurrenceDates || name == ical.PropExceptionDates {
+					values = strings.Split(property.Value, ",")
 				}
-				all := set.All()
-				if len(all) > 0 {
-					if e := all[len(all)-1].Add(end.Sub(start)); e.After(hi) {
-						hi = e
+				for _, value := range values {
+					work++
+					if work > icaltime.MaxRecurrenceInstances {
+						return true
+					}
+					candidate := property
+					candidate.Value = value
+					wall, err := icaltime.ParseWallTime(&candidate)
+					if err != nil || wall.Form == icaltime.FormFloating || wall.Form == icaltime.FormDate {
+						return true
+					}
+					if _, err := evaluator.Resolve(&candidate); err != nil {
+						return true
 					}
 				}
-			case !ro.Until.IsZero():
-				if e := ro.Until.Add(end.Sub(start)); e.After(hi) {
-					hi = e
-				}
-			default:
-				bounded = false
 			}
 		}
-		if c.Props.Get(ical.PropRecurrenceDates) != nil {
-			bounded = false
+	}
+	return false
+}
+
+func hasRecurrenceMaster(comps []*ical.Component, override *ical.Component) bool {
+	uid, _ := override.Props.Text(ical.PropUID)
+	for _, candidate := range comps {
+		if candidate == override || candidate.Name != override.Name || candidate.Props.Get(ical.PropRecurrenceID) != nil {
+			continue
+		}
+		otherUID, _ := candidate.Props.Text(ical.PropUID)
+		if otherUID == uid {
+			return true
 		}
 	}
-	first = sql.NullInt64{Int64: lo.Unix(), Valid: true}
-	if bounded {
-		last = sql.NullInt64{Int64: hi.Unix(), Valid: true}
-	}
-	return first, last
+	return false
 }
 
 // Span returns DTSTART and the end (DTEND/DUE/DURATION/start).
@@ -752,6 +768,7 @@ var errBadPeriod = errors.New("bad period value")
 // Card validates a single vCard: RFC 6350 makes FN and UID mandatory, and
 // RFC 6352 5.1 requires every card in an address book to carry a UID.
 func Card(data []byte) (p Parsed, errInner string) {
+	p.TimeIndexVersion = CurrentIndexVersion
 	if !validUTF8Content(data) {
 		return p, "<A:valid-address-data/>" // RFC 6350 3.2: content is UTF-8
 	}

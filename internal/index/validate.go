@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-ical"
+
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 )
 
 var utcDateTimeRE = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
@@ -201,95 +203,33 @@ func validRecurrenceRule(c *ical.Component) bool {
 	return err == nil
 }
 
-func fixedOffsetZones(cal *ical.Calendar) map[string]int {
-	offsets := map[string]int{}
-	for _, zone := range cal.Children {
-		if zone.Name != ical.CompTimezone || len(zone.Children) != 1 {
-			continue
-		}
-		observance := zone.Children[0]
-		if observance.Name != ical.CompTimezoneStandard && observance.Name != ical.CompTimezoneDaylight || len(observance.Props[ical.PropRecurrenceRule]) != 0 || len(observance.Props[ical.PropRecurrenceDates]) != 0 {
-			continue
-		}
-		tzid, _ := zone.Props.Text(ical.PropTimezoneID)
-		from := observance.Props.Get(ical.PropTimezoneOffsetFrom)
-		to := observance.Props.Get(ical.PropTimezoneOffsetTo)
-		if tzid == "" || from == nil || to == nil || from.Value != to.Value {
-			continue
-		}
-		if offset, ok := parseUTCOffset(to.Value); ok {
-			offsets[tzid] = offset
-		}
-	}
-	return offsets
+type recurrenceValidationMaster struct {
+	evaluator *icaltime.Evaluator
+	component *ical.Component
+	err       error
 }
 
-func parseUTCOffset(value string) (int, bool) {
-	if len(value) != 5 && len(value) != 7 || value[0] != '+' && value[0] != '-' {
-		return 0, false
-	}
-	digits := value[1:]
-	for _, r := range digits {
-		if r < '0' || r > '9' {
-			return 0, false
-		}
-	}
-	hours, _ := strconv.Atoi(digits[0:2])
-	minutes, _ := strconv.Atoi(digits[2:4])
-	seconds := 0
-	if len(digits) == 6 {
-		seconds, _ = strconv.Atoi(digits[4:6])
-	}
-	if hours > 23 || minutes > 59 || seconds > 59 {
-		return 0, false
-	}
-	offset := hours*3600 + minutes*60 + seconds
-	if value[0] == '-' {
-		offset = -offset
-	}
-	return offset, true
-}
-
-func fixedOffsetTime(property *ical.Prop, offset int) (time.Time, bool) {
-	if property == nil || property.ValueType() == ical.ValueDate {
-		return time.Time{}, false
-	}
-	value, err := time.ParseInLocation("20060102T150405", property.Value, time.FixedZone("", offset))
-	return value.UTC(), err == nil
-}
-
-func normalizeFixedOffsetRecurrence(master *ical.Component, rid *ical.Prop, offset int) (*ical.Component, bool) {
-	start := master.Props.Get(ical.PropDateTimeStart)
-	if start == nil || start.Params.Get(ical.PropTimezoneID) == "" || start.Params.Get(ical.PropTimezoneID) != rid.Params.Get(ical.PropTimezoneID) {
-		return nil, false
-	}
-	for _, property := range master.Props[ical.PropRecurrenceDates] {
-		if property.Params.Get(ical.PropTimezoneID) != "" {
-			return nil, false
-		}
-	}
-	value, ok := fixedOffsetTime(start, offset)
-	if !ok {
-		return nil, false
-	}
+func newRecurrenceValidationMaster(cal *ical.Calendar, master *ical.Component) recurrenceValidationMaster {
 	clone := *master
 	clone.Props = make(ical.Props)
-	for name, properties := range master.Props {
-		clone.Props[name] = append([]ical.Prop(nil), properties...)
+	for name, values := range master.Props {
+		clone.Props[name] = append([]ical.Prop(nil), values...)
 	}
-	normalized := *start
-	normalized.Params = ical.Params{}
-	for name, values := range start.Params {
-		normalized.Params[name] = append([]string(nil), values...)
+	clone.Props.Del(ical.PropExceptionDates)
+	clone.Props.Del(ical.PropStatus)
+	object := ical.NewCalendar()
+	for _, component := range cal.Children {
+		if component.Name == ical.CompTimezone {
+			object.Children = append(object.Children, component)
+		}
 	}
-	normalized.Params.Del(ical.PropTimezoneID)
-	normalized.Value = value.Format("20060102T150405Z")
-	clone.Props[ical.PropDateTimeStart] = []ical.Prop{normalized}
-	return &clone, true
+	object.Children = append(object.Children, &clone)
+	evaluator, err := icaltime.NewEvaluator(object, nil)
+	return recurrenceValidationMaster{evaluator: evaluator, component: &clone, err: err}
 }
 
 func validRecurrenceIDs(cal *ical.Calendar, main []*ical.Component) bool {
-	offsets := fixedOffsetZones(cal)
+	masters := make(map[*ical.Component]recurrenceValidationMaster)
 	for _, c := range main {
 		rids := c.Props[ical.PropRecurrenceID]
 		if len(rids) == 0 {
@@ -318,31 +258,40 @@ func validRecurrenceIDs(cal *ical.Calendar, main []*ical.Component) bool {
 		if start == nil || dateTimeForm(start) != dateTimeForm(rid) {
 			return false
 		}
-		clone := *master
-		clone.Props = make(ical.Props)
-		for name, values := range master.Props {
-			if name != ical.PropExceptionDates {
-				clone.Props[name] = values
-			}
+		validation, ok := masters[master]
+		if !ok {
+			validation = newRecurrenceValidationMaster(cal, master)
+			masters[master] = validation
 		}
-		set, err := clone.RecurrenceSet(time.UTC)
-		instance, instanceErr := rid.DateTime(time.UTC)
-		if startTZID := start.Params.Get(ical.PropTimezoneID); startTZID != "" && startTZID == rid.Params.Get(ical.PropTimezoneID) {
-			if offset, ok := offsets[startTZID]; ok {
-				if normalized, ok := normalizeFixedOffsetRecurrence(&clone, rid, offset); ok {
-					set, err = normalized.RecurrenceSet(time.UTC)
-					fixedInstance, ok := fixedOffsetTime(rid, offset)
-					if !ok {
-						return false
-					}
-					instance, instanceErr = fixedInstance, nil
-				}
-			}
+		if validation.err != nil {
+			continue
 		}
-		if err != nil || instanceErr != nil {
+		ridWall, err := icaltime.ParseWallTime(rid)
+		if err != nil {
 			return false
 		}
-		if set != nil && !set.Before(instance, true).Equal(instance) {
+		instance, err := validation.evaluator.DateTime(rid)
+		if err != nil {
+			if icaltime.StatusOf(err) == icaltime.StatusInvalidValue {
+				return false
+			}
+			continue
+		}
+		result := validation.evaluator.Occurrences(validation.component, icaltime.Window{Start: instance, End: instance.Add(time.Nanosecond)})
+		if !result.Complete() {
+			if result.Status == icaltime.StatusInvalidValue {
+				return false
+			}
+			continue
+		}
+		found := false
+		for _, candidate := range result.Instances {
+			if candidate.RecurrenceID.Wall == ridWall {
+				found = true
+				break
+			}
+		}
+		if !found {
 			return false
 		}
 	}

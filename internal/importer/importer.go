@@ -510,13 +510,13 @@ func (im *importer) importCollection(dir, user string, owner int64, kind, encSlu
 		if kind == store.KindCalendar {
 			p, bad = index.Calendar(data, strings.Split(comps, ","))
 			if bad != "" {
-				p = index.Parsed{UID: uri, Component: "VEVENT"}
+				p = index.Parsed{UID: uri, Component: "VEVENT", TimeIndexVersion: index.CurrentIndexVersion}
 			}
 			im.res.Events++
 		} else {
 			p, bad = index.Card(data)
 			if bad != "" {
-				p = index.Parsed{UID: uri, Component: "VCARD"}
+				p = index.Parsed{UID: uri, Component: "VCARD", TimeIndexVersion: index.CurrentIndexVersion}
 			}
 			im.res.Cards++
 		}
@@ -532,7 +532,7 @@ func (im *importer) importCollection(dir, user string, owner int64, kind, encSlu
 		}
 		if _, err := im.dst.PutObject(store.Object{
 			CollectionID: id, URI: uri, UID: p.UID, ETag: etag, Data: data,
-			Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
+			Component: p.Component, FirstOcc: p.First, LastOcc: p.Last, TimeIndexVersion: p.TimeIndexVersion,
 		}, store.PutCond{AllowDupUID: true}); err != nil {
 			return -1, fmt.Errorf("%s/%s: %w", label, uri, err)
 		}

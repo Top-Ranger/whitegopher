@@ -18,10 +18,11 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-The architecture is in [time-handling.md](time-handling.md). Work packages 1–3
-are implemented; the remaining packages are proposals, and production time
-filtering has not changed. The first phase covers floating `DATE` and
-`DATE-TIME` values, IANA zones, fixed-offset `VTIMEZONE` components, common
+The architecture is in [time-handling.md](time-handling.md). Work packages 1–4
+are implemented; the remaining packages are proposals, and production query
+filtering and the SQL prefilter have not changed. The first phase covers
+floating `DATE` and `DATE-TIME` values, IANA zones, fixed-offset `VTIMEZONE`
+components, common
 Windows aliases, occurrence indexing, and `calendar-query` filtering, targeting
 `19d.8`.
 
@@ -32,10 +33,11 @@ relevant to full embedded-zone support.
 
 #### Phase 1 work packages
 
-Packages 1–3 leave existing production call paths unchanged. Packages 4–7 can
-be separate pull requests but form **one release train**: do not release
-version-2 occurrence bounds or the new filtering until every writer, the
-backfill, the SQL prefilter, and the query path are integrated and package 8
+Packages 1–3 left existing production call paths unchanged. Package 4 versions
+occurrence metadata and converts writers without enabling the new filtering.
+Packages 4–7 can be separate pull requests but form **one release train**: do not
+release version-2 occurrence bounds or the new filtering until every writer,
+the backfill, the SQL prefilter, and the query path are integrated and package 8
 passes.
 
 **1. Pin and generate the timezone data (completed)**
@@ -73,7 +75,7 @@ passes.
   `RANGE=THISANDFUTURE` return an explicit incomplete result. Cap exhaustion
   and unsupported forms never produce an authoritative partial result.
 
-**4. Version occurrence indexes and convert every writer**
+**4. Version occurrence indexes and convert every writer (completed)**
 
 - Scope: add migration `0021_time_index_version.sql`, versioned store/object
   metadata, shared-evaluator occurrence bounds, conservative `NULL` bounds, and

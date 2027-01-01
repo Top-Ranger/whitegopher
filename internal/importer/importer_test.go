@@ -9,6 +9,7 @@ import (
 
 	"github.com/Top-Ranger/whitegopher/internal/auth"
 	"github.com/Top-Ranger/whitegopher/internal/importer"
+	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 	"github.com/Top-Ranger/whitegopher/internal/storetest"
 )
@@ -84,13 +85,13 @@ func TestImport(t *testing.T) {
 		t.Fatalf("calendar: %+v %v", cal, err)
 	}
 	o, err := dst.GetObject(cal.ID, "e1.ics")
-	if err != nil || o.ETag != "abc123" || o.UID != "e1" || !o.FirstOcc.Valid || string(o.Data) != ev {
+	if err != nil || o.ETag != "abc123" || o.UID != "e1" || !o.FirstOcc.Valid || o.TimeIndexVersion != index.CurrentIndexVersion || string(o.Data) != ev {
 		t.Fatalf("event: %+v %v", o, err)
 	}
 	if _, err := dst.GetObject(cal.ID, "a b.ics"); err != nil {
 		t.Fatalf("percent-encoded name: %v", err)
 	}
-	if b, err := dst.GetObject(cal.ID, "broken.ics"); err != nil || b.FirstOcc.Valid {
+	if b, err := dst.GetObject(cal.ID, "broken.ics"); err != nil || b.FirstOcc.Valid || b.LastOcc.Valid || b.TimeIndexVersion != index.CurrentIndexVersion {
 		t.Fatalf("broken: %+v %v", b, err)
 	}
 	if _, err := dst.GetObject(cal.ID, "latin1.ics"); err == nil {
@@ -103,7 +104,7 @@ func TestImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := dst.GetObject(book.ID, "c1.vcf"); err != nil || c.UID != "c1" {
+	if c, err := dst.GetObject(book.ID, "c1.vcf"); err != nil || c.UID != "c1" || c.TimeIndexVersion != index.CurrentIndexVersion || c.FirstOcc.Valid || c.LastOcc.Valid {
 		t.Fatalf("card: %+v %v", c, err)
 	}
 }

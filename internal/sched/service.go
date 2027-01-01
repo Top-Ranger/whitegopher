@@ -835,9 +835,10 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 
 // putRaw stores data without validation, indexing it when it parses.
 func (s *Service) putRaw(c store.Collection, uri, uid, component string, data []byte) error {
-	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component}
+	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, TimeIndexVersion: index.CurrentIndexVersion}
 	if p, bad := index.Calendar(data, strings.Split(c.Components, ",")); bad == "" {
 		o.FirstOcc, o.LastOcc = p.First, p.Last
+		o.TimeIndexVersion = p.TimeIndexVersion
 	}
 	_, err := s.Store.PutObject(o, store.PutCond{AllowDupUID: true})
 	return err
@@ -845,7 +846,7 @@ func (s *Service) putRaw(c store.Collection, uri, uid, component string, data []
 
 // putScheduled stores a scheduling object changed by the server.
 func (s *Service) putScheduled(c store.Collection, uri, uid, component string, data []byte, keepTag bool) error {
-	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component}
+	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, TimeIndexVersion: index.CurrentIndexVersion}
 	if !keepTag {
 		tag, err := NewScheduleTag()
 		if err != nil {
@@ -855,6 +856,7 @@ func (s *Service) putScheduled(c store.Collection, uri, uid, component string, d
 	}
 	if p, bad := index.Calendar(data, strings.Split(c.Components, ",")); bad == "" {
 		o.FirstOcc, o.LastOcc = p.First, p.Last
+		o.TimeIndexVersion = p.TimeIndexVersion
 	}
 	_, err := s.Store.PutObject(o, store.PutCond{AllowDupUID: true, KeepScheduleTag: keepTag})
 	return err
