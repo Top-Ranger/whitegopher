@@ -432,7 +432,7 @@ func TestIMIPForExternalAttendees(t *testing.T) {
 	addr := smtpSrv.ln.Addr().(*net.TCPAddr)
 	e := newSchedEnv(t, &sched.SMTP{Host: "127.0.0.1", Port: addr.Port, From: "whitegopher <noreply@example.com>"})
 	a := e.alice
-	st, body, _ := a.req("PUT", "/dav/calendars/alice/main/ext.ics", invite("ext", "Lunch, with é", "0", "", carolAtt))
+	st, body, _ := a.req("PUT", "/dav/calendars/alice/main/ext.ics", invite("ext", "Lunch\\, with é", "0", "", carolAtt))
 	expect(t, st, 201, body)
 	_, got, _ := a.req("GET", "/dav/calendars/alice/main/ext.ics", "")
 	has(t, unfold(got), "SCHEDULE-STATUS=1.1:mailto:carol@external.org")

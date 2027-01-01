@@ -92,6 +92,9 @@ func validateFreeBusyRequest(cal *ical.Calendar, fb *ical.Component) error {
 // outbox (explicit scheduling, and free-busy requests). recipients, if
 // non-empty, overrides the recipients derived from the message.
 func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) ([]OutboxResult, error) {
+	if !validITIPParameters(body) {
+		return nil, ErrInvalidMessage
+	}
 	cal, err := decode(body)
 	if err != nil {
 		return nil, ErrInvalidData
@@ -105,50 +108,13 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 	if len(methods) != 1 || !itipMethods[method] || len(comps) == 0 {
 		return nil, ErrInvalidMessage
 	}
-	// RFC 5545 3.7.3/3.7.4: PRODID and VERSION MUST each be specified once
-	// in the VCALENDAR component, VERSION with the value 2.0.
-	if v := cal.Props.Values(ical.PropVersion); len(v) != 1 || strings.TrimSpace(v[0].Value) != "2.0" {
-		return nil, ErrInvalidMessage
-	}
-	if p := cal.Props.Values(ical.PropProductID); len(p) != 1 || strings.TrimSpace(p[0].Value) == "" {
-		return nil, ErrInvalidMessage
-	}
 	first := comps[0]
-	// RFC 5546 3.2: every iTIP message MUST carry a UID in its component.
-	if getValue(first, ical.PropUID) == "" {
-		return nil, ErrInvalidMessage
+	if err := validateITIPMessage(cal, method, first); err != nil {
+		return nil, err
 	}
-	// RFC 5545 3.6.1/3.6.2: DTEND and DURATION (VEVENT) resp. DUE and
-	// DURATION (VTODO) are mutually exclusive.
-	for _, c := range comps {
-		if c.Name == ical.CompEvent && c.Props.Get(ical.PropDateTimeEnd) != nil && c.Props.Get(ical.PropDuration) != nil {
-			return nil, ErrInvalidMessage
-		}
-		if c.Name == ical.CompToDo && c.Props.Get(ical.PropDue) != nil && c.Props.Get(ical.PropDuration) != nil {
-			return nil, ErrInvalidMessage
-		}
-	}
-	if first.Name == ical.CompFreeBusy {
-		// A free-busy REQUEST must obey the RFC 5546 3.3.2 restrictions;
-		// a REPLY is answered like a request (the server generates free-busy
-		// replies itself, but accepts one posted back).
-		if method == "REQUEST" {
-			if err := validateFreeBusyRequest(cal, first); err != nil {
-				return nil, err
-			}
-		} else if method != "REPLY" {
-			return nil, ErrInvalidMessage
-		}
-	} else if first.Name == ical.CompEvent && method == "REQUEST" {
-		// RFC 5546 3.2.1: a VEVENT REQUEST requires DTSTAMP, DTSTART,
-		// ORGANIZER, SUMMARY, UID and at least one ATTENDEE.
-		for _, name := range []string{ical.PropDateTimeStamp, ical.PropDateTimeStart, ical.PropOrganizer, ical.PropSummary} {
-			if getValue(first, name) == "" {
-				return nil, ErrInvalidMessage
-			}
-		}
-		if len(first.Props.Values(ical.PropAttendee)) == 0 {
-			return nil, ErrInvalidMessage
+	if first.Name == ical.CompFreeBusy && method == "REQUEST" {
+		if err := validateFreeBusyRequest(cal, first); err != nil {
+			return nil, err
 		}
 	}
 
@@ -193,8 +159,7 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 
 	var out []OutboxResult
 	if first.Name == ical.CompFreeBusy {
-		// RFC 5546 3.2.1 (free-busy REQUEST) and 3.2.3 (VFREEBUSY REPLY).
-		if method != "REQUEST" && method != "REPLY" {
+		if method != "REQUEST" {
 			return nil, ErrInvalidMessage
 		}
 		start, e1 := dateTime(first, ical.PropDateTimeStart)

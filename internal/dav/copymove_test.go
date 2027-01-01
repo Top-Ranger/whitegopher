@@ -75,13 +75,13 @@ func TestCopyMoveObjects(t *testing.T) {
 		"Destination", "http://evil.example.com/dav/calendars/alice/dst/x.ics")
 	expect(t, st, 400, b)
 
-	// COPY/MOVE on a collection -> 405.
-	st, b, h := c.req("COPY", "/dav/calendars/alice/src/", "",
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/src/", "",
 		"Destination", c.url+"/dav/calendars/alice/dst2/")
-	expect(t, st, 405, b)
-	if h["Allow"] == nil {
-		t.Fatal("COPY on collection: no Allow header")
-	}
+	expect(t, st, 201, b)
+	st, b, _ = c.req("GET", "/dav/calendars/alice/dst2/ev3.ics", "")
+	expect(t, st, 200, b)
+	st, b, _ = c.req("GET", "/dav/calendars/alice/src/ev3.ics", "")
+	expect(t, st, 200, b)
 
 	// Cross-kind destination: calendar event into an address book -> 403.
 	st, b, _ = c.req("MKCOL", "/dav/addressbooks/alice/ab/", `<mkcol xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><set><prop>
@@ -126,6 +126,21 @@ func TestCopyMoveAddressBook(t *testing.T) {
 	st, b, _ = c.req("COPY", "/dav/addressbooks/alice/ab1/c1.vcf", "",
 		"Destination", c.url+"/dav/calendars/alice/cal/c1.vcf")
 	expect(t, st, 403, b)
+	st, b, _ = c.req("COPY", "/dav/addressbooks/alice/ab1/", "",
+		"Destination", c.url+"/dav/addressbooks/alice/abcopy/", "Depth", "0")
+	expect(t, st, 201, b)
+	st, b, _ = c.req("GET", "/dav/addressbooks/alice/abcopy/c1.vcf", "")
+	expect(t, st, 404, b)
+	st, b, _ = c.req("MOVE", "/dav/addressbooks/alice/abcopy/", "",
+		"Destination", c.url+"/dav/addressbooks/alice/abmoved/")
+	expect(t, st, 201, b)
+	st, b, _ = c.req("GET", "/dav/addressbooks/alice/abmoved/c1.vcf", "")
+	expect(t, st, 404, b)
+	st, b, _ = c.req("COPY", "/dav/addressbooks/alice/ab1/", "",
+		"Destination", c.url+"/dav/addressbooks/alice/abfull/", "Depth", "infinity")
+	expect(t, st, 201, b)
+	st, b, _ = c.req("GET", "/dav/addressbooks/alice/abfull/c1.vcf", "")
+	expect(t, st, 200, b)
 }
 
 func TestCopyMoveScheduleTag(t *testing.T) {
@@ -205,4 +220,167 @@ func TestCopyMoveScheduleTag(t *testing.T) {
 	has(t, body, "UID:other-uid")
 	st, body, _ = a.req("GET", src, "")
 	expect(t, st, 200, body)
+}
+
+func TestCopyMoveFlatCollections(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	st, b, _ := c.req("MKCALENDAR", "/dav/calendars/alice/source/", `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Source name</d:displayname><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`)
+	expect(t, st, 201, b)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/source/one.ics", event("one", "first", "20260301T120000Z", "20260301T130000Z", ""))
+	expect(t, st, 201, b)
+	sourceToken := syncTokenOf(t, c, "/dav/calendars/alice/source/")
+	assertCurrentSync := func(path string) {
+		t.Helper()
+		token := syncTokenOf(t, c, path)
+		body := `<d:sync-collection xmlns:d="DAV:"><d:sync-token>` + token + `</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`
+		st, b, _ := c.req("REPORT", path, body, "Depth", "0")
+		expect(t, st, 207, b)
+		lacks(t, b, ".ics")
+	}
+
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/source/", "", "Destination", c.url+"/dav/calendars/alice/copy/", "Depth", "0")
+	expect(t, st, 201, b)
+	if after := syncTokenOf(t, c, "/dav/calendars/alice/source/"); after != sourceToken {
+		t.Fatalf("COPY changed source token %q -> %q", sourceToken, after)
+	}
+	if destinationToken := syncTokenOf(t, c, "/dav/calendars/alice/copy/"); destinationToken == sourceToken {
+		t.Fatalf("COPY reused source collection token %q", sourceToken)
+	}
+	st, b, _ = c.req("GET", "/dav/calendars/alice/copy/one.ics", "")
+	expect(t, st, 404, b)
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/copy/", `<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>`, "Depth", "0")
+	expect(t, st, 207, b)
+	has(t, b, "Source name")
+	assertCurrentSync("/dav/calendars/alice/copy/")
+
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/source/", "", "Destination", c.url+"/dav/calendars/alice/copy/", "Overwrite", "F")
+	expect(t, st, 412, b)
+	st, b, _ = c.req("PUT", "/dav/calendars/alice/source/one.ics", event("one", "updated", "20260301T120000Z", "20260301T130000Z", ""))
+	expect(t, st, 204, b)
+	st, b, _ = c.req("COPY", "/dav/calendars/alice/source/", "", "Destination", c.url+"/dav/calendars/alice/copy/", "Overwrite", "T")
+	expect(t, st, 204, b)
+	st, b, _ = c.req("GET", "/dav/calendars/alice/copy/one.ics", "")
+	expect(t, st, 200, b)
+	has(t, b, "updated")
+
+	st, b, _ = c.req("MOVE", "/dav/calendars/alice/source/", "", "Destination", c.url+"/dav/calendars/alice/moved/", "Depth", "infinity")
+	expect(t, st, 201, b)
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/source/", "", "Depth", "0")
+	expect(t, st, 404, b)
+	st, b, _ = c.req("GET", "/dav/calendars/alice/moved/one.ics", "")
+	expect(t, st, 200, b)
+	assertCurrentSync("/dav/calendars/alice/moved/")
+	st, b, _ = c.req("MOVE", "/dav/calendars/alice/moved/", "", "Destination", c.url+"/dav/calendars/alice/copy/", "Overwrite", "F")
+	expect(t, st, 412, b)
+	st, b, _ = c.req("MOVE", "/dav/calendars/alice/moved/", "", "Destination", c.url+"/dav/calendars/alice/copy/", "Overwrite", "T")
+	expect(t, st, 204, b)
+	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/moved/", "", "Depth", "0")
+	expect(t, st, 404, b)
+	assertCurrentSync("/dav/calendars/alice/copy/")
+
+	for _, test := range []struct {
+		name        string
+		method      string
+		path        string
+		destination string
+		headers     []string
+		want        int
+	}{
+		{name: "missing destination", method: "COPY", path: "/dav/calendars/alice/copy/", want: 400},
+		{name: "same collection", method: "COPY", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/calendars/alice/copy/", want: 403},
+		{name: "other origin", method: "COPY", path: "/dav/calendars/alice/copy/", destination: "http://evil.example.com/dav/calendars/alice/other/", want: 400},
+		{name: "cross user", method: "COPY", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/calendars/bob/other/", want: 403},
+		{name: "cross kind", method: "COPY", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/addressbooks/alice/other/", want: 403},
+		{name: "invalid slug", method: "COPY", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/calendars/alice/inbox/", want: 403},
+		{name: "copy depth", method: "COPY", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/calendars/alice/other/", headers: []string{"Depth", "1"}, want: 400},
+		{name: "move depth", method: "MOVE", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/calendars/alice/other/", headers: []string{"Depth", "0"}, want: 400},
+		{name: "overwrite", method: "COPY", path: "/dav/calendars/alice/copy/", destination: c.url + "/dav/calendars/alice/other/", headers: []string{"Overwrite", "yes"}, want: 400},
+		{name: "special source", method: "COPY", path: "/dav/calendars/alice/inbox/", destination: c.url + "/dav/calendars/alice/other/", want: 403},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := []string{}
+			if test.destination != "" {
+				headers = append(headers, "Destination", test.destination)
+			}
+			headers = append(headers, test.headers...)
+			st, b, _ := c.req(test.method, test.path, "", headers...)
+			expect(t, st, test.want, b)
+		})
+	}
+}
+
+func TestCopyMoveCollectionScheduleTags(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a := e.alice
+	source := "/dav/calendars/alice/main/"
+	st, body, h := a.req("PUT", source+"one.ics", invite("collection-one", "One", "0", "", bobAtt))
+	expect(t, st, 201, body)
+	firstTag := tagOf(h)
+	if firstTag == "" {
+		t.Fatal("missing first schedule tag")
+	}
+	copyPath := "/dav/calendars/alice/collection-copy/"
+	st, body, _ = a.req("COPY", source, "", "Destination", a.url+copyPath, "If-Schedule-Tag-Match", `"stale"`)
+	expect(t, st, 412, body)
+	st, body, _ = a.req("PROPFIND", copyPath, "", "Depth", "0")
+	expect(t, st, 404, body)
+	st, body, _ = a.req("COPY", source, "", "Destination", a.url+copyPath, "If-Schedule-Tag-Match", firstTag)
+	expect(t, st, 201, body)
+	st, body, h = a.req("GET", copyPath+"one.ics", "")
+	expect(t, st, 200, body)
+	copiedTag := tagOf(h)
+	if copiedTag == "" || copiedTag == firstTag {
+		t.Fatalf("collection COPY tags %q -> %q", firstTag, copiedTag)
+	}
+	st, body, h = a.req("GET", source+"one.ics", "")
+	expect(t, st, 200, body)
+	if tagOf(h) != firstTag {
+		t.Fatalf("collection COPY changed source tag %q -> %q", firstTag, tagOf(h))
+	}
+
+	st, body, h = a.req("PUT", source+"two.ics", invite("collection-two", "Two", "0", "", bobAtt))
+	expect(t, st, 201, body)
+	secondTag := tagOf(h)
+	movePath := "/dav/calendars/alice/collection-moved/"
+	st, body, _ = a.req("MOVE", source, "", "Destination", a.url+movePath, "If-Schedule-Tag-Match", firstTag)
+	expect(t, st, 412, body)
+	st, body, _ = a.req("PROPFIND", movePath, "", "Depth", "0")
+	expect(t, st, 404, body)
+	st, body, h = a.req("GET", source+"two.ics", "")
+	expect(t, st, 200, body)
+	if tagOf(h) != secondTag {
+		t.Fatalf("failed collection MOVE changed second tag %q -> %q", secondTag, tagOf(h))
+	}
+	st, body, _ = a.req("MOVE", source, "", "Destination", a.url+movePath, "If-Schedule-Tag-Match", "*")
+	expect(t, st, 201, body)
+	st, body, _ = a.req("PROPFIND", source, "", "Depth", "0")
+	expect(t, st, 404, body)
+	for _, test := range []struct {
+		uri    string
+		oldTag string
+	}{
+		{uri: "one.ics", oldTag: firstTag},
+		{uri: "two.ics", oldTag: secondTag},
+	} {
+		st, body, h = a.req("GET", movePath+test.uri, "")
+		expect(t, st, 200, body)
+		if tag := tagOf(h); tag == "" || tag == test.oldTag {
+			t.Errorf("collection MOVE %s tag %q -> %q", test.uri, test.oldTag, tag)
+		}
+	}
+}
+
+func TestCopyMoveCollectionRefusesSharedMounts(t *testing.T) {
+	e := newSchedEnv(t, nil)
+	a, b := e.alice, e.bob
+	st, body, _ := a.req("POST", "/dav/calendars/alice/main/", shareBody("set", "mailto:bob@example.com", "<CS:read-write/>"), "Content-Type", "application/xml")
+	expect(t, st, 200, body)
+	for _, method := range []string{"COPY", "MOVE"} {
+		st, body, _ = b.req(method, "/dav/calendars/bob/main/", "", "Destination", b.url+"/dav/calendars/bob/copy/")
+		expect(t, st, 403, body)
+	}
+	st, body, _ = b.req("POST", "/dav/calendars/bob/bobcal/", shareBody("set", "mailto:alice@example.com", "<CS:read-write/>"), "Content-Type", "application/xml")
+	expect(t, st, 200, body)
+	st, body, _ = a.req("COPY", "/dav/calendars/alice/main/", "", "Destination", a.url+"/dav/calendars/alice/bobcal/")
+	expect(t, st, 403, body)
 }

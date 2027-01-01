@@ -222,14 +222,14 @@ func TestDAVHeader(t *testing.T) {
 		classes[strings.TrimSpace(c)] = true
 	}
 	// Every implemented compliance class must be advertised (RFC 4918 10.1).
-	for _, want := range []string{"1", "calendar-access", "calendar-auto-schedule", "addressbook", "extended-mkcol", "calendarserver-sharing", "resource-sharing", "sync-collection", "quota"} {
+	for _, want := range []string{"1", "calendar-access", "calendar-auto-schedule", "addressbook", "extended-mkcol", "calendarserver-sharing", "sync-collection", "quota"} {
 		if !classes[want] {
 			t.Errorf("DAV header %q missing %q", dav, want)
 		}
 	}
-	// Locking (class 2/3) and access-control are not implemented and must
-	// stay unadvertised.
-	for _, unwanted := range []string{"2", "3", "access-control"} {
+	// Locking (class 2/3), access-control and the removed resource-sharing
+	// draft are not implemented and must stay unadvertised.
+	for _, unwanted := range []string{"2", "3", "access-control", "resource-sharing"} {
 		if classes[unwanted] {
 			t.Errorf("DAV header %q unexpectedly advertises %q", dav, unwanted)
 		}

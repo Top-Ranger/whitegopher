@@ -234,6 +234,11 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 			s.fail(w, r, err)
 			return
 		}
+		o, err = s.objectForUser(u, c, o)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		out = append(out, withData(s.objectRes(u, c, o), c, o, pf))
 	}
 	writeMultistatus(w, pf, out, "")
@@ -301,6 +306,10 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 			}
 			o = full
 		}
+		o, err = s.objectForUser(u, c, o)
+		if err != nil {
+			return err
+		}
 		res := s.objectRes(u, c, o)
 		if wantData {
 			res = withData(res, c, o, pf)
@@ -345,12 +354,17 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 }
 
 // respondObjects writes the multistatus for query results.
-func (s *Server) respondObjects(w http.ResponseWriter, u store.User, c store.Collection, pf propfind, objs []store.Object) {
+func (s *Server) respondObjects(w http.ResponseWriter, u store.User, c store.Collection, pf propfind, objs []store.Object) error {
 	out := make([]resource, 0, len(objs))
 	for _, o := range objs {
+		o, err := s.objectForUser(u, c, o)
+		if err != nil {
+			return err
+		}
 		out = append(out, withData(s.objectRes(u, c, o), c, o, pf))
 	}
 	writeMultistatus(w, pf, out, "")
+	return nil
 }
 
 func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
@@ -407,20 +421,23 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 	var from, to *int64
 	if len(top.CompFilters) == 1 && top.CompFilters[0].IsNotDefined == nil && len(top.PropFilters) == 0 {
 		cf := top.CompFilters[0]
-		component = strings.ToUpper(cf.Name)
-		if cf.TimeRange != nil {
-			rs, re, err := cf.TimeRange.bounds()
-			if err != nil {
-				invalid()
-				return
-			}
-			if !rs.IsZero() {
-				v := rs.Unix()
-				from = &v
-			}
-			if !re.IsZero() {
-				v := re.Unix()
-				to = &v
+		switch strings.ToUpper(cf.Name) {
+		case ical.CompEvent, ical.CompToDo, ical.CompJournal, ical.CompFreeBusy:
+			component = strings.ToUpper(cf.Name)
+			if cf.TimeRange != nil {
+				rs, re, err := cf.TimeRange.bounds()
+				if err != nil {
+					invalid()
+					return
+				}
+				if !rs.IsZero() {
+					v := rs.Unix()
+					from = &v
+				}
+				if !re.IsZero() {
+					v := re.Unix()
+					to = &v
+				}
 			}
 		}
 	}
@@ -428,6 +445,14 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	for i, o := range cands {
+		o, err = s.objectForUser(u, c, o)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		cands[i] = o
 	}
 	var hits []store.Object
 	for _, o := range cands {
@@ -439,7 +464,9 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 			hits = append(hits, o)
 		}
 	}
-	s.respondObjects(w, u, c, pf, hits)
+	if err := s.respondObjects(w, u, c, pf, hits); err != nil {
+		s.fail(w, r, err)
+	}
 }
 
 func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
@@ -511,6 +538,11 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 		hits = hits[:limitN]
 		out := make([]resource, 0, len(hits)+1)
 		for _, o := range hits {
+			o, err = s.objectForUser(u, c, o)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
 			out = append(out, withData(s.objectRes(u, c, o), c, o, pf))
 		}
 		out = append(out, resource{
@@ -521,7 +553,9 @@ func (s *Server) addressbookQuery(w http.ResponseWriter, r *http.Request, u stor
 		writeMultistatus(w, pf, out, "")
 		return
 	}
-	s.respondObjects(w, u, c, pf, hits)
+	if err := s.respondObjects(w, u, c, pf, hits); err != nil {
+		s.fail(w, r, err)
+	}
 }
 
 // freeBusyQuery answers a free-busy-query REPORT (RFC 4791 7.10) for one
@@ -550,6 +584,11 @@ func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.U
 			http.NotFound(w, r)
 			return
 		}
+		if oerr != nil {
+			s.fail(w, r, oerr)
+			return
+		}
+		o, oerr = s.objectForUser(u, c, o)
 		if oerr != nil {
 			s.fail(w, r, oerr)
 			return

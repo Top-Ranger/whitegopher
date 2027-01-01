@@ -7,9 +7,10 @@ repeatable set of scenarios, identical test data for every client, and a way to
 capture evidence when something fails.
 
 Use it before relying on White Gopher for real data, and again after changes to
-discovery, properties, scheduling or sharing. Results go into the table in
-[section 4](#4-record-the-results); anything that fails becomes an issue with the
-evidence described in [section 3](#3-capturing-evidence).
+discovery, properties, scheduling or sharing. Record each run in a fresh copy of
+the table in [section 4](#4-record-the-results), with exact client/OS versions
+and evidence links; anything that fails becomes an issue with the evidence
+described in [section 3](#3-capturing-evidence).
 
 Statements about what a client "should" do come from the protocols and from
 what these clients are generally known to do, not from observation against
@@ -101,7 +102,7 @@ Run it again for bob (`seed.sh … bob`) when a scenario needs bob to have data.
 
 ```sh
 curl -s $BASE/healthz                                               # ok
-curl -sI $BASE/.well-known/caldav | head -3                         # 301, Location: /dav/
+curl -sI $BASE/.well-known/caldav | head -3                         # 301, Location: …/dav/ (absolute with admin.base_url)
 curl -sI $BASE/.well-known/carddav | head -3
 dav -X PROPFIND -H 'Depth: 0' --data '<propfind xmlns="DAV:"><prop><current-user-principal/></prop></propfind>' $BASE/dav/
 dav -X PROPFIND -H 'Depth: 1' --data '<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>' \
@@ -207,7 +208,7 @@ for I8/I9 the external address. Use **timed events in the future.**
 | **I6** | Alice changes only the title/notes. | Bob's copy updates; bob's earlier answer is acceptable to keep or reset (record which happens). |
 | **I7** | Alice cancels the event (deletes it, answering "notify" if asked). | Bob's copy is **cancelled** (struck through or removed). Server: bob's inbox item is now `METHOD:CANCEL`; bob's copy has `STATUS:CANCELLED`. |
 | **I8** | Alice invites an address with **no account** (SMTP configured). | An invitation email arrives containing an `.ics` attachment/body with `METHOD:REQUEST`; alice's copy shows `SCHEDULE-STATUS=1.1`. |
-| **I9** | Same without SMTP configured. | The event saves normally; `SCHEDULE-STATUS=5.3` for that attendee; the client does not show an error loop. |
+| **I9** | Same without SMTP configured. | The event saves normally; `SCHEDULE-STATUS=3.7` (calendar user address not recognized) for that attendee; the client does not show an error loop. |
 | **I10** | Bob deletes an event he was invited to, without answering. | Alice sees bob as **declined**. |
 | **I11** | Alice removes bob from the attendee list of an existing event. | Bob's copy is cancelled. |
 | **I12** | Invite bob to a **recurring** event; bob accepts one occurrence only (clients ask "this event only?"). | Note the outcome: a reply for a single instance creates the matching override in the organizer's copy, as in S3 (see [features.md](features.md)). Make sure nothing breaks. |
@@ -328,16 +329,18 @@ message text); the capture/log excerpt; whether it reproduces.
 
 ## 4. Record the results
 
-Copy this table into an issue or a notes file and fill it in. Feel free to add a column if you use a different client. Use
+Copy this table into an issue or a notes file and fill it in. Record the exact
+client and OS versions with the table, and put issue/evidence links in the last
+column. Feel free to add a column if you use a different client. Use
 ✅ pass · ⚠️ works with a workaround or cosmetic problem (describe) ·
-❌ fail · — not applicable to this client.
+❌ fail · — not applicable to this client · blank not tested.
 
 | ID | DAVx5 | iOS/macOS | Thunderbird | Kontact (Akonadi) | Notes / links |
 |---|---|---|---|---|---|
-| D1 | ✅ |  |  | ✅ |  |
-| D2 | ✅ |  |  | ✅ |  |
-| D3 | ✅ |  |  | ✅ |  |
-| D4 | ✅ |  |  | ✅ |  |
+| D1 |  |  |  |  |  |
+| D2 |  |  |  |  |  |
+| D3 |  |  |  |  |  |
+| D4 |  |  |  |  |  |
 | R1 |  |  |  |  |  |
 | R2 |  |  |  |  |  |
 | R3 |  |  |  |  |  |
@@ -346,46 +349,46 @@ Copy this table into an issue or a notes file and fill it in. Feel free to add a
 | R6 |  |  |  |  |  |
 | R7 |  |  |  |  |  |
 | R8 |  |  |  |  |  |
-| W1 | ✅ |  |  | ✅ |  |
-| W2 | ✅ |  |  | ✅ |  |
-| W3 | ✅ |  |  | ✅ |  |
-| W4 | ✅ |  |  | ✅ |  |
-| W5 | ✅ |  |  | ✅ |  |
-| W6 | ✅ |  |  | ✅ |  |
+| W1 |  |  |  |  |  |
+| W2 |  |  |  |  |  |
+| W3 |  |  |  |  |  |
+| W4 |  |  |  |  |  |
+| W5 |  |  |  |  |  |
+| W6 |  |  |  |  |  |
 | W7 |  |  |  |  |  |
-| W8 | ✅ |  |  | ✅ |  |
-| C1 | ✅ |  |  | ✅ |  |
-| C2 | ✅ |  |  | ✅ |  |
-| C3 | ✅ |  |  | ✅ |  |
+| W8 |  |  |  |  |  |
+| C1 |  |  |  |  |  |
+| C2 |  |  |  |  |  |
+| C3 |  |  |  |  |  |
 | C4 |  |  |  |  |  |
 | C5 |  |  |  |  |  |
-| Y1 | ✅ |  |  | ✅ |  |
-| Y2 | ✅ |  |  | ✅ |  |
-| Y3 | ✅ |  |  | ✅ | Online client won |
-| Y4 | ✅ |  |  | ✅ |  |
-| Y5 | ✅ |  |  | ✅ |  |
-| Y6 | ✅ |  |  | ✅ |  |
-| Y7 | ✅ |  |  | ✅ |  |
-| Y8 | — |  |  | — | Option not found in client |
+| Y1 |  |  |  |  |  |
+| Y2 |  |  |  |  |  |
+| Y3 |  |  |  |  |  |
+| Y4 |  |  |  |  |  |
+| Y5 |  |  |  |  |  |
+| Y6 |  |  |  |  |  |
+| Y7 |  |  |  |  |  |
+| Y8 |  |  |  |  |  |
 | T1 |  |  |  |  |  |
 | T2 |  |  |  |  |  |
-| I1 | ✅ |  |  | ✅ |  |
-| I2 | ✅ |  |  | ✅ |  |
-| I3 | ✅ |  |  | ✅ |  |
-| I4 | ✅ |  |  | ✅ |  |
-| I5 | ✅ |  |  | ✅ |  |
-| I6 | ✅ |  |  | ✅ |  |
-| I7 | ✅ |  |  | ✅ |  |
-| I8 | ✅ |  |  | ⚠️ (Kontact sends own mail if groupware communication is not disabled) |  |
+| I1 |  |  |  |  |  |
+| I2 |  |  |  |  |  |
+| I3 |  |  |  |  |  |
+| I4 |  |  |  |  |  |
+| I5 |  |  |  |  |  |
+| I6 |  |  |  |  |  |
+| I7 |  |  |  |  |  |
+| I8 |  |  |  |  |  |
 | I9 |  |  |  |  |  |
-| I10 | ✅ |  |  | ✅ |  |
-| I11 | ✅ |  |  | ✅ |  |
+| I10 |  |  |  |  |  |
+| I11 |  |  |  |  |  |
 | I12 |  |  |  |  |  |
-| I13 | — |  |  | — |  |
-| I14 | — |  |  | ❌ | Kontact does not seem to set `SCHEDULE-AGENT` |
-| F1 | — |  |  | — |  |
-| F2 | — |  |  | — |  |
-| F3 | — |  |  | — |  |
+| I13 |  |  |  |  |  |
+| I14 |  |  |  |  |  |
+| F1 |  |  |  |  |  |
+| F2 |  |  |  |  |  |
+| F3 |  |  |  |  |  |
 | H1 |  |  |  |  |  |
 | H2 |  |  |  |  |  |
 | H3 |  |  |  |  |  |
@@ -400,10 +403,10 @@ Copy this table into an issue or a notes file and fill it in. Feel free to add a
 | A1 |  |  |  |  |  |
 | A2 |  |  |  |  |  |
 | A3 |  |  |  |  |  |
-| A4 | ✅ |  |  | ✅ |  |
-| A5 | ✅ |  |  | ✅ | |
-| A6 | ✅ |  |  | ✅ |  |
-| A7 | ✅ |  |  | ✅ |  |
+| A4 |  |  |  |  |  |
+| A5 |  |  |  |  |  |
+| A6 |  |  |  |  |  |
+| A7 |  |  |  |  |  |
 | A8 |  |  |  |  |  |
 | S1 |  |  |  |  |  |
 | S2 |  |  |  |  |  |
@@ -411,10 +414,10 @@ Copy this table into an issue or a notes file and fill it in. Feel free to add a
 | S4 |  |  |  |  |  |
 | S5 |  |  |  |  |  |
 | X1 |  |  |  |  |  |
-| X2 | — |  |  | ✅ | DAVx5: May work with a different calendar app |
+| X2 |  |  |  |  |  |
 | X3 |  |  |  |  |  |
-| X4 | ✅ |  |  | ✅ |  |
-| X5 | ✅ |  |  | ✅ |  |
+| X4 |  |  |  |  |  |
+| X5 |  |  |  |  |  |
 | X6 |  |  |  |  |  |
 
 **Severity**
@@ -443,10 +446,10 @@ and where White Gopher is most likely to disagree.
 
 ### DAVx5 (Android)
 
-Applicable: D, R, W, C, Y, T (with a task app such as tasks.org or OpenTasks
-installed), A, X, H1–H7. Not applicable: I-scenarios, because the organizer UI differs
-by calendar app (use the calendar app you actually use, e.g. Fossify/Google
-Calendar, for I-scenarios); F (DAVx5 has no free/busy view).
+Applicable directly: D, R, W, C, Y, A, X, H1–H7, plus T with a task app such as
+tasks.org or OpenTasks. Run I and F in the calendar app used alongside DAVx5
+when that app exposes those features; mark them *n/a* otherwise. DAVx5 itself
+has no organizer or free/busy view.
 
 - Add the account with **Login with URL and user name**, base URL
   `https://cal.example.com/dav/`. DAVx5 walks `current-user-principal`,
@@ -479,8 +482,8 @@ and sharing.
 - Tasks appear in **Reminders** (the CT Tasks list) and need the calendar
   object type `VTODO` (R6, W7).
 - Notice whether Apple adds `If-Schedule-Tag-Match`/`Schedule-Tag` headers when
-  editing invitations (White Gopher honors them; a `412` after an organizer
-  edit is expected, a `412` on a plain edit is a finding).
+  editing invitations. White Gopher honors them; report any `412` with both
+  tag values so stale-tag handling can be diagnosed.
 - **Invitations (I2, I13):** Apple shows invitations in the Calendar app's
   *Inbox* and as events needing action; check both, and check that the reply
   arrives (I3).
@@ -515,11 +518,20 @@ A, X. Tasks are shown in the same calendars (R6, W7).
 - If a calendar shows "Unable to access" errors, open the Error Console (section 3)
   before anything else.
 
-### Optional: Evolution, GNOME Calendar, KDE (Kontact/Akonadi)
+### Kontact (Akonadi)
 
-Run D1–D2, R1–R5, W1, W5, W6, C1 and Y1 only, and add them to the table as
-extra columns. They use older or different discovery paths and are useful for
-finding strict-parser problems.
+Use the Kontact column for the full applicable scenario set, especially
+Discovery, scheduling and sharing. For I8/I14, record whether groupware
+communication is enabled: Kontact may send its own mail. Check the stored
+`SCHEDULE-AGENT` values and traffic capture to distinguish client mail from
+server delivery.
+
+### Optional: Evolution and GNOME Calendar
+
+Start with D1–D2, R1–R5, W1, W5, W6, C1 and Y1, and add the client to the table
+as an extra column. Before calling the combination supported, run the full
+applicable set. These clients use older or different discovery paths and are
+useful for finding strict-parser problems.
 
 ---
 
@@ -529,17 +541,17 @@ When something fails, this tells you where in White Gopher to look first.
 
 | Symptom | Where to look |
 |---|---|
-| Account cannot be set up / discovery fails | Proxy forwarding of `/.well-known/*`; `internal/dav/server.go` (`serveDAV`, `resolve`/`propfind`), `internal/dav/props.go` (`principalRes`: `calendar-home-set`, `schedule-*-URL`). Check whether the client requested a path White Gopher returns `404` for. |
+| Account cannot be set up / discovery fails | Proxy forwarding of `/.well-known/*`; `internal/dav/server.go` (`serveDAV`/`propfind`), `internal/dav/props.go` (`principalRes`: `calendar-home-set`, `schedule-*-URL`). Check whether the client requested a path White Gopher returns `404` for. |
 | Repeated `401` | `internal/auth` (Basic credentials, realm); wrong password; proxy altering the `Authorization` header or the request URI. |
 | `403`/`409`/`412` on PUT | `internal/dav/handlers.go` `put` and `internal/index/index.go` (validation: `METHOD`, UID, component type, `valid-calendar-data`); preconditions on `If-Match`. The error body names the precondition. |
 | Items missing/duplicated after sync | `changes` table; `sync-collection` in `internal/dav/report.go`; `PutObject`/`DeleteObject` in `internal/store/objects.go`. |
 | Wrong times / recurrences | `internal/index/index.go` (`Span`, `occurrenceBounds`), `internal/dav/calfilter.go` (`overlaps`), `internal/sched/freebusy.go` (`busyInstances`). Compare the stored object (`q`) with what the client sent (capture). |
 | Query returns too few/many events | `calendar-query` filters in `internal/dav/calfilter.go`; SQL prefilter in `QueryObjects`. Non-IANA `TZID`s are unindexed but still evaluated. |
-| Invitations not delivered / not answered | `internal/sched/service.go` (`ProcessPut`, `deliver`), `internal/sched/apply.go`; the user's **email** (case-insensitive, exact); inbox rows (`itip-…`); `SCHEDULE-STATUS` on the organizer's copy tells the delivery result (`1.2` delivered, `1.1` mailed, `5.3` no way to deliver, `3.7` unknown address). |
+| Invitations not delivered / not answered | `internal/sched/service.go` (`ProcessPut`, `deliver`), `internal/sched/apply.go`; the user's **email** (case-insensitive, exact); inbox rows (`itip-…`); `SCHEDULE-STATUS` on the organizer's copy tells the delivery result (`1.2` delivered, `1.1` sent by email, `3.7` unknown/unrecognized address, `5.1` service unavailable, `5.3` scheduling rejected by policy). |
 | Free-busy empty | `internal/sched/outbox.go` (`HandleOutbox`), `freebusy.go`; calendar marked transparent; events declined or `TRANSP:TRANSPARENT`. |
 | Share not visible / writable when it shouldn't be | `internal/store/shares.go`, `internal/dav/props.go` (`privFor`, `sharingProps`), write checks in `handlers.go` (`c.Access`). |
 | Apple sharing UI errors | `postCollection` in `handlers.go` and the `CS:` properties in `props.go`. |
-| Admin UI problems behind the proxy | `proxy.trusted`, `Host`/`X-Forwarded-Proto` headers, `internal/admin/admin.go` (`clientIP`, `isHTTPS`). |
+| Admin UI problems behind the proxy | `proxy.trusted`, `Host`/`X-Forwarded-Proto` headers, `internal/admin/admin.go` (`clientIP`). |
 | `500` errors | the journal line (`journalctl -u whitegopher`) has the cause. |
 
 A handy way to create many events for Y4 (needs GNU `date`):

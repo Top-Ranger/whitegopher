@@ -65,6 +65,7 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 	}
 	st, body = reply("invite-accepted", `<CS:in-reply-to>`+uid+`</CS:in-reply-to>`)
 	expect(t, st, 200, body)
+	has(t, body, "shared-as", "/dav/calendars/bob/main/")
 	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev.ics", "")
 	expect(t, st, 200, body)
 	has(t, body, "Standup")
@@ -83,6 +84,17 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 	_, note, _ = a.req("GET", aliceNotes[0], "")
 	has(t, note, "<CS:invite-reply>", "<CS:invite-accepted/>", "<CS:in-reply-to>"+uid+"</CS:in-reply-to>", "<D:href>mailto:bob@example.com</D:href>")
 
+	st, body, _ = b.req("DELETE", "/dav/calendars/bob/main/", "")
+	expect(t, st, 204, body)
+	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev.ics", "")
+	expect(t, st, 404, body)
+	st, body, _ = a.req("GET", "/dav/calendars/alice/main/ev.ics", "")
+	expect(t, st, 200, body)
+	has(t, body, "Standup")
+	_, body, _ = a.req("PROPFIND", "/dav/calendars/alice/main/", inviteProps, "Depth", "0")
+	has(t, body, "<S:invite-declined/>", "<S:read-write/>")
+	lacks(t, body, "<S:invite-accepted/>")
+
 	// Dismissing a notification is a DELETE; sync-collection reports it.
 	_, body, _ = b.req("REPORT", bobNotes, `<d:sync-collection xmlns:d="DAV:"><d:sync-token/><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`)
 	has(t, body, uris[0], "urn:whitegopher:sync:")
@@ -93,17 +105,14 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 	st, body, _ = b.req("PUT", bobNotes+"x.xml", "<x/>")
 	expect(t, st, 403, body)
 
-	// Removing the share with DAV:share-resource; re-inviting asks again, and
-	// a decline (named by hosturl alone) keeps it out of bob's home.
-	srBody := func(access string) string {
-		return `<D:share-resource xmlns:D="DAV:"><D:sharee><D:href>mailto:bob@example.com</D:href><D:share-access><D:` + access + `/></D:share-access></D:sharee></D:share-resource>`
-	}
-	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", srBody("no-access"), "Content-Type", "application/xml")
-	expect(t, st, 204, body)
+	// Removing and re-inviting through CS:share keeps the UI sharing flow;
+	// a decline named by hosturl alone keeps it out of bob's home.
+	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", shareBody("remove", "mailto:bob@example.com", ""), "Content-Type", "application/xml")
+	expect(t, st, 200, body)
 	st, body, _ = b.req("GET", "/dav/calendars/bob/main/ev.ics", "")
 	expect(t, st, 404, body)
-	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", srBody("read"), "Content-Type", "application/xml")
-	expect(t, st, 204, body)
+	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", shareBody("set", "mailto:bob@example.com", "<CS:read/>"), "Content-Type", "application/xml")
+	expect(t, st, 200, body)
 	_, body, _ = a.req("PROPFIND", "/dav/calendars/alice/main/", inviteProps, "Depth", "0")
 	has(t, body, "<S:invite-noresponse/>", "<S:read/>")
 	st, body = reply("invite-declined", `<CS:hosturl><D:href>/dav/calendars/alice/main/</D:href></CS:hosturl>`)
@@ -114,10 +123,11 @@ func TestShareInvitationsAndNotifications(t *testing.T) {
 	expect(t, st, 404, body)
 	st, body = reply("invite-accepted", `<CS:in-reply-to>nonsense</CS:in-reply-to>`)
 	expect(t, st, 404, body)
-	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", srBody("shared-owner"), "Content-Type", "application/xml")
-	expect(t, st, 403, body)
 
-	// The server advertises both sharing protocols.
+	draft := `<D:share-resource xmlns:D="DAV:"><D:sharee><D:href>mailto:bob@example.com</D:href><D:share-access><D:read/></D:share-access></D:sharee></D:share-resource>`
+	st, body, _ = a.req("POST", "/dav/calendars/alice/main/", draft, "Content-Type", "application/xml")
+	expect(t, st, 403, body)
 	resp, _ := do(t, "OPTIONS", e.url+"/dav/", "alice", "alicepw", "", nil)
-	has(t, resp.Header.Get("DAV"), "calendarserver-sharing", "resource-sharing")
+	has(t, resp.Header.Get("DAV"), "calendarserver-sharing")
+	lacks(t, resp.Header.Get("DAV"), "resource-sharing")
 }

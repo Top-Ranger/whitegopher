@@ -164,7 +164,7 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 	if c.Special == store.SpecialInbox {
 		p[dav("resourcetype")] = "<D:collection/><C:schedule-inbox/>"
 		p[dav("current-user-privilege-set")] = privInbox
-		p[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>")
+		p[dav("supported-report-set")] = collectionReportSet("<C:calendar-multiget/>", "<C:calendar-query/>")
 		p[cal("supported-collation-set")] = collationsCal
 		// RFC 6638 9.2: the property is published only when the user has
 		// explicitly chosen a default calendar; the server's internal
@@ -176,7 +176,7 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 		}
 	} else if c.Special == store.SpecialNotification {
 		p[dav("resourcetype")] = "<D:collection/><S:notification/>"
-		p[dav("supported-report-set")] = reportSet()
+		p[dav("supported-report-set")] = collectionReportSet()
 	} else if c.Kind == store.KindCalendar {
 		p[dav("resourcetype")] = "<D:collection/><C:calendar/>"
 		if c.Transparent {
@@ -197,16 +197,25 @@ func (s *Server) collectionRes(u store.User, c store.Collection, seq int64) reso
 			comps.WriteString(`<C:comp name="` + esc(n) + `"/>`)
 		}
 		p[cal("supported-calendar-component-set")] = comps.String()
-		p[dav("supported-report-set")] = reportSet("<C:calendar-multiget/>", "<C:calendar-query/>", "<C:free-busy-query/>")
+		p[dav("supported-report-set")] = collectionReportSet("<C:calendar-multiget/>", "<C:calendar-query/>", "<C:free-busy-query/>")
 		p[cal("supported-calendar-data")] = `<C:calendar-data content-type="text/calendar" version="2.0"/>`
 		p[cal("supported-collation-set")] = collationsCal
 	} else {
 		p[dav("resourcetype")] = "<D:collection/><A:addressbook/>"
-		p[dav("supported-report-set")] = reportSet("<A:addressbook-multiget/>", "<A:addressbook-query/>")
+		p[dav("supported-report-set")] = collectionReportSet("<A:addressbook-multiget/>", "<A:addressbook-query/>")
 		p[card("addressbook-description")] = esc(c.Description)
 		p[card("supported-address-data")] = `<A:address-data-type content-type="text/vcard" version="3.0"/>` +
 			`<A:address-data-type content-type="text/vcard" version="4.0"/>`
 		p[card("supported-collation-set")] = collationsCard
+	}
+	if c.Special == "" && c.Kind == store.KindCalendar {
+		if present, enabled, err := s.Store.NotifyChanges(c.ID, u.ID); err == nil && present {
+			if enabled {
+				p[cs("notify-changes")] = "<S:true/>"
+			} else {
+				p[cs("notify-changes")] = "<S:false/>"
+			}
+		}
 	}
 	s.sharingProps(u, c, p)
 	return resource{href: s.collHref(areaOf(c.Kind), u.Username, c.Slug), props: p}
@@ -219,23 +228,33 @@ func (s *Server) sharingProps(u store.User, c store.Collection, p map[xml.Name]s
 	if c.Special != "" {
 		return
 	}
-	if c.Access != "" { // a sharee's view
+	owner := u
+	if c.Access != "" {
+		var err error
+		owner, err = s.Store.UserByID(c.OwnerID)
+		if err != nil {
+			return
+		}
+		ownerHref := s.collHref(areaOf(c.Kind), c.OwnerName, c.OwnerSlug)
 		p[dav("resourcetype")] += "<S:shared/>"
-		p[dav("share-resource-uri")] = "<D:href>" + esc(s.collHref(areaOf(c.Kind), c.OwnerName, c.OwnerSlug)) + "</D:href>"
-		return
+		p[dav("owner")] = hrefXML(s.principalHref(owner.Username))
+		p[cs("shared-url")] = hrefXML(ownerHref)
+	} else {
+		p[cs("allowed-sharing-modes")] = "<S:can-be-shared/>"
 	}
-	p[cs("allowed-sharing-modes")] = "<S:can-be-shared/>"
 	sharees, err := s.Store.Sharees(c.ID)
 	if err != nil || len(sharees) == 0 {
 		return
 	}
-	p[dav("resourcetype")] += "<S:shared-owner/>"
-	name := u.DisplayName
+	if c.Access == "" {
+		p[dav("resourcetype")] += "<S:shared-owner/>"
+	}
+	name := owner.DisplayName
 	if name == "" {
-		name = u.Username
+		name = owner.Username
 	}
 	var b strings.Builder
-	b.WriteString("<S:organizer><D:href>" + esc(s.principalHref(u.Username)) + "</D:href><S:common-name>" + esc(name) + "</S:common-name></S:organizer>")
+	b.WriteString("<S:organizer><D:href>" + esc(s.principalHref(owner.Username)) + "</D:href><S:common-name>" + esc(name) + "</S:common-name></S:organizer>")
 	for _, sh := range sharees {
 		addr := s.principalHref(sh.Username)
 		if sh.Email != "" {
@@ -441,8 +460,11 @@ const (
 	collationsCard = `<A:supported-collation>i;ascii-casemap</A:supported-collation><A:supported-collation>i;unicode-casemap</A:supported-collation><A:supported-collation>i;octet</A:supported-collation>`
 )
 
+func collectionReportSet(reports ...string) string {
+	return reportSet(append(reports, "<D:sync-collection/>")...)
+}
+
 func reportSet(reports ...string) string {
-	reports = append(reports, "<D:sync-collection/>")
 	var b strings.Builder
 	for _, r := range reports {
 		b.WriteString("<D:supported-report><D:report>" + r + "</D:report></D:supported-report>")
@@ -458,7 +480,7 @@ func withData(r resource, c store.Collection, o store.Object, pf propfind) resou
 		return r
 	}
 	if c.Kind == store.KindCalendar {
-		r.props[cal("calendar-data")] = esc(string(pf.calData.render(o.Data)))
+		r.props[cal("calendar-data")] = esc(string(xmlSafeCalendarData(pf.calData.render(o.Data))))
 	} else {
 		// RFC 6352 5.1: when the requested address-data version differs
 		// from the stored one the server cannot convert, so the response

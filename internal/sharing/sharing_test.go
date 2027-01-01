@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
@@ -161,5 +162,53 @@ func TestRemoveFinishedAndPruneNotifications(t *testing.T) {
 	after, _ := st.SyncSeq(nc.ID)
 	if changed, _ := st.ChangedURIs(nc.ID, seq, after); len(changed) != 2 {
 		t.Fatalf("changes: %v", changed)
+	}
+}
+
+func TestInstantShareNotificationsOnlyOnChanges(t *testing.T) {
+	st := storetest.New(t)
+	svc := &sharing.Service{Store: st, BasePath: "/dav", Now: func() time.Time {
+		return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	}}
+	alice := store.User{Username: "alice"}
+	bob := store.User{Username: "bob"}
+	alice.ID, _ = st.CreateUser(alice)
+	bob.ID, _ = st.CreateUser(bob)
+	c := store.Collection{OwnerID: alice.ID, Kind: store.KindCalendar, Slug: "shared", Components: "VEVENT"}
+	c.ID, _ = st.CreateCollection(c)
+
+	sh, err := svc.Share(alice, c, bob, store.AccessRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := st.Notifications(bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := st.GetObject(nc.ID, sh.InviteUID+".xml")
+	if err != nil || !strings.Contains(string(o.Data), "<CS:invite-accepted/>") {
+		t.Fatalf("instant share notification = %v, %s", err, o.Data)
+	}
+	before, _ := st.SyncSeq(nc.ID)
+	if _, err := svc.Share(alice, c, bob, store.AccessRead); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.SyncSeq(nc.ID)
+	if after != before {
+		t.Fatalf("unchanged share changed notification sync sequence from %d to %d", before, after)
+	}
+	if _, err := svc.Share(alice, c, bob, store.AccessReadWrite); err != nil {
+		t.Fatal(err)
+	}
+	o, err = st.GetObject(nc.ID, sh.InviteUID+".xml")
+	if err != nil || !strings.Contains(string(o.Data), "<CS:read-write/>") {
+		t.Fatalf("access change notification = %v, %s", err, o.Data)
+	}
+	if err := svc.Unshare(alice, c, bob); err != nil {
+		t.Fatal(err)
+	}
+	o, err = st.GetObject(nc.ID, sh.InviteUID+".xml")
+	if err != nil || !strings.Contains(string(o.Data), "<CS:invite-deleted/>") {
+		t.Fatalf("removal notification = %v, %s", err, o.Data)
 	}
 }

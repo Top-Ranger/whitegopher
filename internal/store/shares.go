@@ -141,8 +141,8 @@ func (s *Store) SetShare(c Collection, userID int64, access string, requireAccep
 				return Share{}, uerr
 			}
 			if _, err := s.DB.Exec(
-				`INSERT INTO collection_shares (collection_id, user_id, kind, slug, access, state, invite_uid) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				c.ID, userID, c.Kind, slug, access, state, inviteUID); err != nil {
+				`INSERT INTO collection_shares (collection_id, user_id, kind, slug, access, state, invite_uid, display_name, description, color, sort_order, transparent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				c.ID, userID, c.Kind, slug, access, state, inviteUID, c.DisplayName, c.Description, c.Color, c.SortOrder, c.Kind == KindCalendar); err != nil {
 				return Share{}, err
 			}
 		} else if err != nil {
@@ -353,29 +353,26 @@ func (s *Store) Sharees(collectionID int64) ([]Sharee, error) {
 
 // mountCols selects a collection joined with a share and its owner.
 const mountSelect = `SELECT c.id, c.owner_id, c.kind, c.slug, c.display_name, c.description, c.color, c.sort_order, c.components, c.timezone, c.special, c.transparent,
-	sh.id, sh.slug, sh.access, sh.display_name, sh.color, sh.sort_order, sh.transparent, u.username
+	sh.id, sh.slug, sh.access, sh.display_name, sh.description, sh.color, sh.sort_order, sh.transparent, u.username
 	FROM collection_shares sh
 	JOIN collections c ON c.id = sh.collection_id
 	JOIN users u ON u.id = c.owner_id`
 
 func scanMount(sc interface{ Scan(...any) error }) (Collection, error) {
 	var c Collection
-	var shSlug, shName, shColor string
+	var shSlug, shName, shDescription, shColor string
 	var shOrder int
 	var shTransp bool
 	err := sc.Scan(&c.ID, &c.OwnerID, &c.Kind, &c.Slug, &c.DisplayName, &c.Description, &c.Color, &c.SortOrder, &c.Components, &c.Timezone, &c.Special, &c.Transparent,
-		&c.ShareID, &shSlug, &c.Access, &shName, &shColor, &shOrder, &shTransp, &c.OwnerName)
+		&c.ShareID, &shSlug, &c.Access, &shName, &shDescription, &shColor, &shOrder, &shTransp, &c.OwnerName)
 	if err != nil {
 		return c, err
 	}
 	c.OwnerSlug = c.Slug
 	c.Slug = shSlug
-	if shName != "" {
-		c.DisplayName = shName
-	}
-	if shColor != "" {
-		c.Color = shColor
-	}
+	c.DisplayName = shName
+	c.Description = shDescription
+	c.Color = shColor
 	c.SortOrder, c.Transparent = shOrder, shTransp
 	return c, nil
 }
@@ -422,8 +419,8 @@ func (s *Store) MountByID(userID, shareID int64) (Collection, error) {
 }
 
 // UpdateShareProps stores the sharee's own presentation settings.
-func (s *Store) UpdateShareProps(shareID int64, displayName, color string, order int, transparent bool) error {
-	_, err := s.DB.Exec(`UPDATE collection_shares SET display_name = ?, color = ?, sort_order = ?, transparent = ? WHERE id = ?`,
-		displayName, color, order, transparent, shareID)
+func (s *Store) UpdateShareProps(shareID int64, displayName, description, color string, order int, transparent bool) error {
+	_, err := s.DB.Exec(`UPDATE collection_shares SET display_name = ?, description = ?, color = ?, sort_order = ?, transparent = ? WHERE id = ?`,
+		displayName, description, color, order, transparent, shareID)
 	return err
 }

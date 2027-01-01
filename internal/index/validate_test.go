@@ -142,8 +142,8 @@ func TestCalendarDateTimeGrammar(t *testing.T) {
 		{"bad dtstart", replace("DTSTART:20260301T100000Z", "DTSTART:notadate"), "<C:valid-calendar-data/>"},
 		{"bad dtend", replace("DTEND:20260301T110000Z", "DTEND:2026-03-01"), "<C:valid-calendar-data/>"},
 		{"bad dtstamp", replace("DTSTAMP:20260101T000000Z", "DTSTAMP:20260101"), "<C:valid-calendar-data/>"},
-		{"date-only dtstart ok", replace("DTSTART:20260301T100000Z", "DTSTART;VALUE=DATE:20260301"), ""},
-		{"tzid dtstart ok", replace("DTSTART:20260301T100000Z", "DTSTART;TZID=Europe/Berlin:20260301T100000"), ""},
+		{"date-only dtstart ok", []byte(strings.Replace(strings.Replace(base, "DTSTART:20260301T100000Z", "DTSTART;VALUE=DATE:20260301", 1), "DTEND:20260301T110000Z", "DTEND;VALUE=DATE:20260302", 1)), ""},
+		{"tzid dtstart ok", []byte(strings.Replace(strings.Replace(base, "DTSTART:20260301T100000Z", "DTSTART;TZID=Europe/Berlin:20260301T100000", 1), "DTEND:20260301T110000Z", "DTEND;TZID=Europe/Berlin:20260301T110000", 1)), ""},
 		{"tzid dtstart bad grammar", replace("DTSTART:20260301T100000Z", "DTSTART;TZID=Europe/Berlin:notadate"), "<C:valid-calendar-data/>"},
 	}
 	for _, c := range cases {
@@ -231,7 +231,7 @@ func TestCalendarRFC5545CardinalityAndStructure(t *testing.T) {
 		{"valarm nested", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VALARM\r\nEND:VEVENT"), "<C:valid-calendar-data/>"},
 		{"valarm missing action", replace("END:VEVENT", "BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT"), "<C:valid-calendar-data/>"},
 		{"valarm missing trigger", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT"), "<C:valid-calendar-data/>"},
-		{"valarm ok", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT"), ""},
+		{"valarm ok", replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT"), ""},
 		// RFC 4791 5.3.3: non-standard (X-) components must be accepted.
 		{"x-component ok", replace("END:VEVENT", "END:VEVENT\r\nBEGIN:X-WR-CALNAME\r\nEND:X-WR-CALNAME"), ""},
 		{"x-property ok", replace("DTEND:20260301T110000Z\r\n", "DTEND:20260301T110000Z\r\nX-CUSTOM-PROP;X-PARAM=1:value\r\n"), ""},
@@ -322,5 +322,19 @@ func TestCardGroupSyntax(t *testing.T) {
 	bad := strings.Replace(card, "X-ABC.TEL", "X-ABC.", 1)
 	if _, bad := Card([]byte(bad)); bad != "<A:valid-address-data/>" {
 		t.Fatalf("bad group: got %q", bad)
+	}
+}
+
+func TestCalendarRecurrenceIDWithFixedVTIMEZONE(t *testing.T) {
+	body := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Custom-Fixed\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:fixed-zone\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Custom-Fixed:20990202T090000\r\nDTEND;TZID=Custom-Fixed:20990202T100000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Master\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:fixed-zone\r\nRECURRENCE-ID;TZID=Custom-Fixed:20990203T090000\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Custom-Fixed:20990203T090000\r\nDTEND;TZID=Custom-Fixed:20990203T100000\r\nSUMMARY:Override\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, bad := Calendar([]byte(body), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("valid fixed-zone override rejected: %s", bad)
+	}
+	invalid := strings.Replace(body, "RECURRENCE-ID;TZID=Custom-Fixed:20990203T090000", "RECURRENCE-ID;TZID=Custom-Fixed:20990205T090000", 1)
+	if _, bad := Calendar([]byte(invalid), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Fatalf("out-of-set fixed-zone override: got %q", bad)
 	}
 }

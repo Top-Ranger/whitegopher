@@ -3,13 +3,8 @@
 A production White Gopher is three things: the **White Gopher binary**, a
 **MariaDB/MySQL database**, and a **reverse proxy** that terminates TLS. This
 guide sets that up on a Linux host with systemd. Commands assume
-Debian/Ubuntu-style paths; adapt as needed. The White Gopher parts (build,
-database user with the stated grant, configuration, user creation, serving,
-health check, proxy-header handling, graceful shutdown) were rehearsed against
-the real binary and a MariaDB server; the root-level steps (creating the system
-user, `systemd-run`, installing the unit) were only syntax-checked
-(`systemd-analyze verify`, `caddy validate`), and the nginx configuration and
-anything marked *untested* were not run.
+Debian/Ubuntu-style paths; adapt as needed. Reverse-proxy examples are starting
+points, not a substitute for your own TLS and access-control policy.
 
 Contents: [requirements](#requirements) · [build](#1-build-and-install) ·
 [database](#2-database) · [service user and config](#3-service-user-and-configuration) ·
@@ -21,12 +16,13 @@ Contents: [requirements](#requirements) · [build](#1-build-and-install) ·
 ## Requirements
 
 - Linux host; White Gopher is a single static binary, no other runtime.
-- MariaDB (developed and tested on 13.0) or MySQL (8.x expected to work,
-  *untested*), utf8mb4. On the same host or reachable over a private network.
+- MariaDB (developed and tested on 13.0), utf8mb4, on the same host or reachable
+  over a private network. MySQL 8.0 also passes the automated suite; MariaDB is
+  the primary deployment target.
 - A DNS name and a reverse proxy with a TLS certificate (Caddy gets one
   automatically). Calendar and contact clients send passwords with every
   request: **never expose White Gopher over plain HTTP.**
-- To build: Go 1.27 or newer. (Or build elsewhere and copy the binary.)
+- To build: Go 1.27.4 or newer. (Or build elsewhere and copy the binary.)
 
 ## 1. Build and install
 
@@ -36,16 +32,14 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o whitegopher ./cmd/whitegoph
 sudo install -m 0755 whitegopher /usr/local/bin/whitegopher
 ```
 
-`make build` does the same with the version stamped in; `whitegopher version`
-shows it. Tagged releases publish ready-made archives (`make release`).
-
-The result is a ~15 MB statically linked executable with the web UI embedded.
-Cross-compile with `GOOS`/`GOARCH` if you build on another machine.
+`make build` adds version information; `whitegopher version` shows it. Use
+`make release` to build local release archives and `dist/SHA256SUMS`; it does not
+publish them. Cross-compile with `GOOS`/`GOARCH` if you build on another machine.
 
 ## 2. Database
 
-Create a database and a dedicated user (replace the password; generate one
-with `openssl rand -hex 24`, avoiding `/` and `@`, which break the DSN):
+Create a database and a dedicated user (replace the password; generating one
+with `openssl rand -hex 24` keeps the DSN and env file simple):
 
 ```sql
 CREATE DATABASE whitegopher CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
@@ -140,8 +134,8 @@ cal.example.com {
 remember `client_max_body_size 12m` and the three `proxy_set_header` lines).
 
 Then check it from outside: `curl -i https://cal.example.com/healthz` and
-`curl -I https://cal.example.com/.well-known/caldav` (a `301` with an absolute
-`Location` pointing at `/dav/`).
+`curl -I https://cal.example.com/.well-known/caldav` (a `301` with `Location`
+pointing at `/dav/`, absolute when `admin.base_url` is set).
 Open `https://cal.example.com/admin/` and sign in.
 
 If you do not want the web UI reachable from the Internet, restrict `/admin/`
@@ -292,7 +286,8 @@ proxy's access log.
   people you do not want to see that.
 - Keep `/etc/whitegopher/whitegopher.env` at mode 0600 and out of backups that
   are shared.
-- Never change `realm` after users exist.
+- Keep `realm` unchanged while imported legacy digest hashes are in use.
+  Argon2id password hashes and app passwords do not depend on it.
 
 ## Troubleshooting
 
@@ -300,7 +295,7 @@ proxy's access log.
 |---|---|
 | Service exits at start with `no database configured` | `WHITEGOPHER_DB_DSN` missing in the env file, or the unit lacks `EnvironmentFile`. |
 | `mysql: ... connection refused` / `Access denied` | wrong host/port/password, or the user was created for `localhost` while the DSN uses `127.0.0.1` (the host part must match). |
-| Clients keep asking for the password | wrong password, or the realm changed since the user was created (reset the password). |
+| Clients keep asking for the password | wrong password, a revoked app password, or two-factor requiring an app password. For imported legacy digest users only, also check that `realm` still matches the hash. |
 | Admin login says "too many failed attempts" for everyone | the proxy's address is not in `proxy.trusted`, so all users share one client address. |
 | Admin cookies/CSRF problems behind the proxy | the proxy does not send `Host` and `X-Forwarded-Proto` (see section 6). |
 | `413` on large uploads | proxy body-size limit below 10 MiB. |
@@ -312,5 +307,5 @@ Quick manual checks (replace host and credentials):
 
 ```sh
 curl -u alice -X PROPFIND -H 'Depth: 1' https://cal.example.com/dav/calendars/alice/
-curl -u alice -X REPORT  -H 'Depth: 1' --data '<d:sync-collection xmlns:d="DAV:"><d:sync-token/><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>' https://cal.example.com/dav/calendars/alice/NAME/
+curl -u alice -X REPORT  -H 'Depth: 0' --data '<d:sync-collection xmlns:d="DAV:"><d:sync-token/><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>' https://cal.example.com/dav/calendars/alice/NAME/
 ```

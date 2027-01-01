@@ -202,7 +202,7 @@ func (s *Server) serveSiteRoot(w http.ResponseWriter, r *http.Request) {
 // davHeader lists only the compliance classes the server actually supports:
 // no class 2/3 (locking) and no access-control, since LOCK/UNLOCK/ACL are not
 // implemented (RFC 4918 10.1).
-const davHeader = "1, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, resource-sharing, sync-collection, quota"
+const davHeader = "1, calendar-access, calendar-auto-schedule, addressbook, extended-mkcol, calendarserver-sharing, sync-collection, quota"
 
 // allowDAV is the Allow header of DAV resources. POST is among the allowed
 // methods, so responses carrying this header must also send Accept-Post.

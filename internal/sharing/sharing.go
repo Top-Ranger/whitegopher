@@ -37,16 +37,18 @@ func (s *Service) now() time.Time {
 // Share shares c (owned by owner) with another user at the access level.
 // With RequireAccept a new invitation lands in the sharee's notifications.
 func (s *Service) Share(owner store.User, c store.Collection, with store.User, access string) (store.Share, error) {
+	previous, previousErr := s.Store.ShareFor(c.ID, with.ID)
+	if previousErr != nil && !errors.Is(previousErr, store.ErrNotFound) {
+		return store.Share{}, previousErr
+	}
 	sh, err := s.Store.SetShare(c, with.ID, access, s.RequireAccept)
 	if err != nil {
 		return sh, err
 	}
-	if sh.State == store.SharePending {
-		return sh, s.putInvite(owner, c, with, sh, statusNoResponse)
+	if previousErr == nil && previous.Access == sh.Access && previous.State == sh.State && previous.InviteUID == sh.InviteUID {
+		return sh, nil
 	}
-	// A pending invitation that no longer needs an answer (the owner re-shared
-	// with acceptance off): bring its notification up to date if it exists.
-	return sh, s.updateInvite(owner, c, with, sh, statusFor(sh.State))
+	return sh, s.putInvite(owner, c, with, sh, statusFor(sh.State))
 }
 
 // Unshare ends a share. A sharee who had not answered is told the invitation
@@ -62,10 +64,7 @@ func (s *Service) Unshare(owner store.User, c store.Collection, with store.User)
 	if err := s.Store.DeleteShare(c.ID, with.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if sh.State == store.SharePending {
-		return s.putInvite(owner, c, with, sh, statusDeleted)
-	}
-	return s.updateInvite(owner, c, with, sh, statusDeleted)
+	return s.putInvite(owner, c, with, sh, statusDeleted)
 }
 
 // ExpirePending withdraws the invitations that have waited more than days for

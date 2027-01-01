@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -97,7 +98,7 @@ func getValue(c *ical.Component, name string) string {
 
 func sequenceOf(c *ical.Component) int {
 	if p := c.Props.Get(ical.PropSequence); p != nil {
-		if n, err := p.Int(); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(p.Value)); err == nil && n >= 0 {
 			return n
 		}
 	}

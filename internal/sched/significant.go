@@ -52,6 +52,84 @@ func byRID(comps []*ical.Component) map[string]*ical.Component {
 	return m
 }
 
+func componentSignature(c *ical.Component) string {
+	names := make([]string, 0, len(c.Props))
+	for name := range c.Props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	b.WriteString(c.Name)
+	for _, name := range names {
+		b.WriteString("\n" + name + ":" + propSignature(c, name))
+	}
+	children := make([]string, 0, len(c.Children))
+	for _, child := range c.Children {
+		children = append(children, componentSignature(child))
+	}
+	sort.Strings(children)
+	for _, child := range children {
+		b.WriteString("\n" + child)
+	}
+	return b.String()
+}
+
+func attendeeStatusSignature(c *ical.Component) string {
+	names := make([]string, 0, len(c.Props))
+	for name := range c.Props {
+		if name != ical.PropDateTimeStamp {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	b.WriteString(c.Name)
+	for _, name := range names {
+		if name != ical.PropAttendee {
+			b.WriteString("\n" + name + ":" + propSignature(c, name))
+			continue
+		}
+		var attendees []string
+		for _, property := range c.Props.Values(name) {
+			keys := make([]string, 0, len(property.Params))
+			for key := range property.Params {
+				switch key {
+				case ical.ParamParticipationStatus, ical.ParamRSVP, "SCHEDULE-STATUS":
+					continue
+				}
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			var value strings.Builder
+			value.WriteString(property.Value)
+			for _, key := range keys {
+				value.WriteString(";" + key + "=" + strings.Join(property.Params[key], ","))
+			}
+			attendees = append(attendees, value.String())
+		}
+		sort.Strings(attendees)
+		b.WriteString("\n" + name + ":" + strings.Join(attendees, "\n"))
+	}
+	children := make([]string, 0, len(c.Children))
+	for _, child := range c.Children {
+		children = append(children, attendeeStatusSignature(child))
+	}
+	sort.Strings(children)
+	for _, child := range children {
+		b.WriteString("\n" + child)
+	}
+	return b.String()
+}
+
+func onlyAttendeeStatusChanges(oldData, newData []byte) bool {
+	oldCalendar, oldErr := decode(oldData)
+	newCalendar, newErr := decode(newData)
+	if oldErr != nil || newErr != nil {
+		return false
+	}
+	return attendeeStatusSignature(oldCalendar.Component) == attendeeStatusSignature(newCalendar.Component)
+}
+
 // propSignature canonicalises all values of a property, with their
 // parameters, so equal sets compare equal whatever their order.
 func propSignature(c *ical.Component, name string) string {
@@ -70,6 +148,18 @@ func propSignature(c *ical.Component, name string) string {
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, "\n")
+}
+
+func (s *Service) AllowsMissingDTSTAMP(u store.User, oldData, newData []byte) bool {
+	if oldData == nil {
+		return false
+	}
+	old := parseSched(oldData)
+	nw := parseSched(newData)
+	if old == nil || nw == nil || old.uid != nw.uid || normAddr(old.organizer.Value) != normAddr(nw.organizer.Value) {
+		return false
+	}
+	return !s.isUser(old.organizer.Value, u) && !s.isUser(nw.organizer.Value, u)
 }
 
 // Classify says how a PUT by u of newData over oldData (nil for a new

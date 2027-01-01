@@ -29,3 +29,18 @@ func TestPropfindBodyValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportedReportSetDistinguishesCollectionsAndObjects(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	c.req("MKCALENDAR", "/dav/calendars/alice/main/", "")
+	st, body, _ := c.req("PUT", "/dav/calendars/alice/main/event.ics", invite("report-set", "Report set", "0", ""))
+	expect(t, st, 201, body)
+	prop := `<propfind xmlns="DAV:"><prop><supported-report-set/></prop></propfind>`
+	st, body, _ = c.req("PROPFIND", "/dav/calendars/alice/main/", prop, "Depth", "0")
+	expect(t, st, 207, body)
+	has(t, body, "sync-collection")
+	st, body, _ = c.req("PROPFIND", "/dav/calendars/alice/main/event.ics", prop, "Depth", "0")
+	expect(t, st, 207, body)
+	has(t, body, "calendar-multiget")
+	lacks(t, body, "sync-collection")
+}
