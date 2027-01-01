@@ -4,11 +4,9 @@ What White Gopher does today, area by area, each with its known limits. Planned
 work is in [roadmap.md](roadmap.md); options are in
 [configuration.md](configuration.md).
 
-> **Status:** everything below is covered by automated tests against MariaDB,
-> but White Gopher has had **limited testing with real clients** (DAVx5,
-> iOS/macOS Calendar and Contacts, Thunderbird, Evolution). Expect
-> client-specific quirks until that has been done; see
-> [client-testing.md](client-testing.md).
+> **Status:** everything below is covered by automated tests against MariaDB.
+> Real-client behavior still varies; use [client-testing.md](client-testing.md)
+> to verify your exact client and OS versions before relying on real data.
 
 ## Protocols and discovery
 
@@ -21,22 +19,17 @@ work is in [roadmap.md](roadmap.md); options are in
 - Tree layout: `/dav/principals/<user>/`, `/dav/calendars/<user>/<name>/`,
   `/dav/addressbooks/<user>/<name>/`. `/` redirects to the admin UI.
 
-Limits: no `Depth: infinity` (an explicit one gets `403 propfind-finite-depth`; a
-missing `Depth` header is treated as 0, not as RFC 4918's infinity, and any
-other value than 0/1/infinity gets `400`; a `PROPFIND` body that does not
-contain exactly one of `allprop`/`propname`/`prop` gets `400` (RFC 4918 §9.1);
-only the properties listed here are stored. Arbitrary dead-property storage is
-a SHOULD-level limitation (RFC 4918 §9.2), not a MUST: `PROPPATCH` refuses
-unknown properties, and `MKCOL`/`MKCALENDAR` requests containing them fail
-atomically; `CALDAV:calendar-timezone` is accepted only as an iCalendar object
-with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
+Limits: `PROPFIND` has no `Depth: infinity` (an explicit one gets
+`403 propfind-finite-depth`; a missing `Depth` header is treated as 0, not as
+RFC 4918's infinity, and any other value than 0/1/infinity gets `400`; a
+`PROPFIND` body that does not contain exactly one of
+`allprop`/`propname`/`prop` gets `400` (RFC 4918 §9.1); only the properties
+listed here are stored; `CALDAV:calendar-timezone` is accepted only as an
+iCalendar object with a single valid `VTIMEZONE` (RFC 4791 §5.2.2), and an
 `MKCALENDAR`/extended-`MKCOL` whose `supported-calendar-component-set` names a
-component the server does not honor fails as a whole instead of being
-silently reinterpreted; collection names may not contain spaces; no WebDAV locking or ACL
-methods are implemented (the `DAV` header advertises class 1 plus the
-CalDAV/CardDAV, CalendarServer sharing, `sync-collection` and `quota` tokens,
-not `3` or `access-control`); `PROPFIND` on `/` answers only the
-current-user-principal and the DAV root; objects are limited by
+component the server does not honor fails as a whole instead of being silently
+reinterpreted; collection names may not contain spaces; `PROPFIND` on `/`
+answers only the current-user-principal and the DAV root; objects are limited by
 `limits.max_request_mib` (10 MiB by default).
 
 ## Authentication
@@ -116,7 +109,8 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   `sync-collection` also requires exactly one `sync-level` element whose
   text is `1` or `infinite` (RFC 6578 6.1/6.3); anything else — including a
   missing or empty element — gets `400`. Collections are flat, so both
-  levels report the same members.
+  levels report the same members. `DAV:limit` is not supported
+  (`sync-report-limit` is not advertised).
   Invalid filter attributes — unknown `test`/`match-type`, malformed
   or inverted `time-range`, and constructs the RFC DTDs rule out
   (`is-not-defined` combined with `text-match`/`param-filter`, a
@@ -219,7 +213,8 @@ Advertised as `calendar-auto-schedule`; processing is server-side ("implicit").
 - Attendees without an account get an iMIP email when `smtp` is configured;
   otherwise they are marked `3.7` (address not recognized, RFC 6638 3.2.9).
 - `Schedule-Tag` (header and `CALDAV:schedule-tag` property) on scheduling
-  objects, and `If-Schedule-Tag-Match` on `PUT`/`DELETE` (`412` on mismatch).
+  objects, and `If-Schedule-Tag-Match` on `PUT`/`DELETE`/`COPY`/`MOVE` (`412` on
+  mismatch).
   The tag changes on **any** direct change to the object (RFC 6638 3.2.10) and
   whenever the server applies a REQUEST, CANCEL or REPLY to a copy.
   `Schedule-Reply: F` keeps an attendee's change or deletion from being sent
@@ -254,9 +249,6 @@ Advertised as `calendar-auto-schedule`; processing is server-side ("implicit").
 - Edits through a read-write share schedule **on the owner's behalf**:
   invitations, updates, cancellations and replies go out as the owner.
 - Explicit scheduling: iTIP messages and free-busy requests POSTed to the outbox.
-
-Limits: the `SCHEDULE-STATUS` codes follow my reading of the RFCs
-and should be checked against real clients.
 
 Known race: on `PUT`, the previous copy used to decide whether a change is
 scheduling-significant (and so whether the Schedule-Tag changes) is read before
@@ -377,8 +369,9 @@ an `export.json` per user with the account's settings, shares, app passwords
 and public links, for GDPR data-export requests; secrets are blinded as
 `"[blinded]"`. Several users can be exported into one ZIP, and the CLI-only
 `-with-secrets` switch writes real credentials and tokens instead, so an
-admin can move whole accounts to another server with
-`whitegopher import transfer.zip`. See
+admin can move account data and credentials to another server with
+`whitegopher import transfer.zip`. Sharing and the administrator role are not
+re-created. See
 [data format](data-format.md#behavior-of-the-export).
 
 ## Operations
@@ -399,8 +392,8 @@ Limits: no built-in TLS (use a reverse proxy), no clustering guarantees beyond w
 ## Deliberate divergences from the RFCs
 
 Choices where White Gopher knowingly deviates from a strict or
-CalendarServer-style reading of the RFCs (cross-checked against the
-CalConnect caldavtester suite):
+CalendarServer-style reading of the RFCs (cross-checked against
+[caldavtest](https://github.com/Top-Ranger/caldavtest)):
 
 - **Lenient input, strict encoding.** A leading UTF-8 BOM is accepted when
   parsing iCalendar/vCard (RFC 5545/6350 do not allow it, but real clients
@@ -426,17 +419,9 @@ CalConnect caldavtester suite):
   validator for every possible IANA-registered extension. Scheduling messages
   posted to the outbox must likewise carry exactly one `PRODID` and one
   `VERSION:2.0` (RFC 5545 §3.7.3/§3.7.4).
-- **`sync-collection` (RFC 6578) works on calendar/address book collections
-  with `Depth: 0` only, not on home sets.** RFC 6578 §3.3 mandates `Depth: 0`;
-  a `sync-level` other than `1` gets `400`, a missing one is treated as `1`
-  (§3.3 also allows `infinity`, which we do not implement). `DAV:limit` in
-  `sync-collection` is not supported (`sync-report-limit` is not advertised).
-- **Floating times are matched as UTC** in time-range filters and `expand`
-  (RFC 4791 §9.9 leaves the zone for floating times open; we chose UTC and
-  ignore the query's `timezone` element).
-- **No RFC 3744 ACL, no calendar-user-proxy, no server-to-server inbox.**
-  The `DAV` header advertises class 1 + CalDAV/CardDAV only; ACL REPORTs get
-  `403 supported-report`.
+- **No WebDAV locking, RFC 3744 ACL, calendar-user-proxy, or server-to-server
+  inbox POST.** The `DAV` header omits `2`, `3`, `access-control` and
+  `calendar-proxy`; ACL REPORTs get `403 supported-report`.
 - **`getcontenttype` of calendar objects includes `component=VEVENT` etc.**
   (as in RFC 4791's own examples), not the bare `text/calendar`.
 - **Implicit scheduling may rewrite a stored object** (to record delivery

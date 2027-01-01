@@ -5,15 +5,14 @@ exists and for the limits that motivate these items.
 
 ## Next: prove it with real clients
 
-First passes with DAVx5 and Kontact (Akonadi) are recorded in the results table
-of [client-testing.md](client-testing.md), and the server sees limited
-real-world use with DAVx5, Thunderbird and Kontact. Before adding more
-features, complete the runs that are still empty there — iOS/macOS Calendar
-and Contacts, Thunderbird and Evolution: account setup via `.well-known`,
-create/edit/delete, sync after offline edits, invitations (accept/decline),
-sharing, free-busy. The checklist, test data and seed script are in
-[client-testing.md](client-testing.md). Fix whatever surfaces. This is the biggest open risk (scheduling and Apple
-sharing especially), and the results decide the order of everything below.
+Before adding more features, complete repeatable runs for DAVx5, iOS/macOS
+Calendar and Contacts, Thunderbird, Kontact and Evolution: account setup via
+`.well-known`, create/edit/delete, sync after offline edits, invitations
+(accept/decline), sharing and free-busy. Use the checklist, test data and seed
+script in [client-testing.md](client-testing.md), record exact client/OS
+versions, and link the results to issues or other evidence. Fix whatever
+surfaces. This is the biggest open risk (scheduling and Apple sharing
+especially), and the results decide the order of everything below.
 
 ## Maybe sometime later
 

@@ -57,7 +57,7 @@ limits:
   default_quota_mib: 0   # object data each user may own; 0 = unlimited
 
 sharing:
-  require_accept: false  # new shares wait for the other user to accept
+  require_accept: false  # false: shares appear immediately; true: wait for acceptance
   pending_expiry_days: 0 # withdraw invitations unanswered for this long; 0 keeps them
   declined_retention_days: 0     # remove declined and expired shares after this long; 0 keeps them
   notification_retention_days: 90  # delete old sharing notifications (not open invitations); 0 keeps them
@@ -66,8 +66,8 @@ scheduling:
   inbox_retention_days: 90   # delete scheduling-inbox items older than this; 0 keeps them
   imip_require_auth: true    # imip-receive only trusts mail whose topmost Authentication-Results
                              # header (added by your receiving MTA) shows an exact dkim/spf/dmarc=pass
-  hide_attendees: false      # default: invitees see only the organizer and themselves (organizers can override)
-  force_hide_attendees: false  # apply that to every organizer, whatever they chose
+  hide_attendees: false      # true: invitees see only the organizer and themselves (organizers can override)
+  force_hide_attendees: false  # true: apply that to every organizer, whatever they chose
   max_emails_per_hour: 100   # emails one user can cause per hour (invitations to outside attendees,
                              # notices to local users); further ones are not sent (5.1). 0 = unlimited
 
@@ -90,8 +90,8 @@ smtp:                    # optional iMIP email for attendees without an account
   work while it equals the realm they were made with, until each imported user
   has signed in once. Otherwise it can be changed freely.
 - **`db.dsn`** must name an existing database; White Gopher creates and migrates
-  the tables itself. Special characters (`/`, `@`) in the password break the DSN
-  parser, so generate one with `openssl rand -hex 24`. Unix sockets work:
+  the tables itself. The MySQL driver accepts `/` and `@` in passwords; generating
+  one with `openssl rand -hex 24` keeps the env file simple. Unix sockets work:
   `user:pass@unix(/run/mysqld/mysqld.sock)/whitegopher`.
 - **`proxy.trusted`** matters whenever a reverse proxy is in front. Only
   requests from these peers may set the client address (`X-Forwarded-For`)

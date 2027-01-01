@@ -27,10 +27,10 @@ whitegopher import -dry-run ./tree       # validate, print counts and warnings, 
 whitegopher import ./tree                # import a directory tree
 whitegopher import server1-export.zip    # import a ZIP archive directly
 
-whitegopher export alice                  # write alice-export.zip
-whitegopher export alice bob -o out.zip   # one ZIP with both users' trees
-whitegopher export alice -o -             # write the ZIP to stdout
-whitegopher export alice bob -with-secrets -o transfer.zip
+whitegopher export alice                    # write alice-export.zip
+whitegopher export -o out.zip alice bob     # one ZIP with both users' trees
+whitegopher export -o - alice               # write the ZIP to stdout
+whitegopher export -with-secrets -o transfer.zip alice bob
     # CLI-only: write real credentials/tokens into export.json, for
     # moving accounts between servers; never use this for a GDPR export
 ```
@@ -48,7 +48,7 @@ whitegopher-import.json                          manifest (required)
 users/
   <user>/
     user.json                                    optional on import; written on export
-    export.json                                  export only, ignored on import
+    export.json                                  export only; applied to newly created users on import
     calendars/
       <slug>/
         collection.json                          optional
@@ -85,7 +85,7 @@ as empty. Anything else in the tree is ignored.
 |---|---|---|
 | `display_name` | string | Shown in the admin UI and used for scheduling. |
 | `email` | string | Calendar-user address; stored lower-case. Needed for scheduling. |
-| `digest_ha1` | string | Optional legacy password hash, `md5(user:realm:password)` as lower-case hex. It verifies the user's old password once, only if the server's `realm` equals the realm the hash was made with; the first successful login replaces it with argon2id. Omit it and set passwords in the admin UI instead. Exports never write it. |
+| `digest_ha1` | string | Optional legacy password hash, `md5(user:realm:password)` as lower-case hex. It verifies the user's old password once, only if the server's `realm` equals the realm the hash was made with; the first successful login replaces it with argon2id. Omit it and set passwords in the admin UI instead. `user.json` exports never write it; `export.json` carries it blinded or with `-with-secrets`. |
 
 The username is the directory name. Users are never made administrators by
 an import. An existing user with that name is reused and **not** modified
@@ -139,10 +139,11 @@ Requirements and behavior:
   working.
 - Several objects may share a UID.
 
-## Export metadata: `users/<user>/export.json`
+## Export metadata
 
-Written only by `whitegopher export`; the importer reads it to restore an
-account (see [Behavior of the importer](#behavior-of-the-importer)). It
+`users/<user>/export.json` is written only by `whitegopher export`; the importer
+reads it to restore an account (see
+[Behavior of the importer](#behavior-of-the-importer)). It
 carries the account data the tree format does not cover. By default secrets
 are never written; the corresponding fields hold the literal string
 `"[blinded]"` and are also listed in `blinded` so the omission is explicit.
@@ -256,7 +257,7 @@ CSRF and expiry, app-password token hashes, public-link tokens) and
 - **Container.** The tree is packed into a single ZIP file
   (`<user>-export.zip` by default for one user, `whitegopher-export.zip` for
   several, `-o FILE`, or stdout with `-o -`). The CLI takes several users at
-  once (`whitegopher export alice bob -o transfer.zip`), producing one ZIP
+  once (`whitegopher export -o transfer.zip alice bob`), producing one ZIP
   with one `users/<name>/` tree each; the admin UI offers the same download
   for the signed-in user only, at Account → Data export
   (`GET /admin/account/export`). Unzip it to inspect or re-import the tree.
@@ -266,10 +267,11 @@ CSRF and expiry, app-password token hashes, public-link tokens) and
   for server-to-server transfers. Handle such a ZIP like a password list.
 - **Transferable.** An export is a valid version 1 import tree: run
   `whitegopher import transfer.zip` on the other server. Without
-  `-with-secrets` only the calendar and address-book data carry over;
-  passwords, app passwords, public links, sessions and two-factor settings
-  are restored only from a `-with-secrets` export, and only for users that
-  do not exist yet. Sharing is not re-created.
+  `-with-secrets`, calendar/address-book data and non-secret account settings
+  carry over; credentials, app-password tokens, public-link tokens, sessions,
+  and two-factor secrets/recovery codes do not. Those secret values are
+  restored only from a `-with-secrets` export, and only for users that do not
+  exist yet. Sharing is not re-created.
 
 ## Writing a converter
 

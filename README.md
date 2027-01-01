@@ -11,9 +11,9 @@ A CalDAV and CardDAV server in pure Go: one static binary plus MariaDB/MySQL.
 MIT licensed. Clean-room: implemented from the RFCs and observed client
 behavior, not from the source of any other CalDAV/CardDAV server.
 
-**Status: limited testing with real clients in real-world usage** (DAVx5, Thunderbird, Kontact).
-The automated suite is extensive, but expect client-specific quirks.
-**Help in testing multiple clients is appreciated. If you want to help, fork this repository, fill out the [client testing checklist](docs/client-testing.md) (you do not need to test everything at once) and submit a pull request.**
+**Status: verify real-client compatibility for your environment.** The automated
+suite is extensive, but it does not establish compatibility with every client.
+**Help in testing multiple clients is appreciated. If you want to help, fork this repository, fill out the [client testing checklist](docs/client-testing.md) with exact client/OS versions and evidence links (you do not need to test everything at once) and submit a pull request.**
 See [docs/features.md](docs/features.md) and the
 [client testing checklist](docs/client-testing.md).
 
@@ -32,19 +32,19 @@ migrating from other servers (converters: [whitegopher-contrib](https://github.c
 
 ## Documentation
 
-| | |
+| Document | Contents |
 |---|---|
 | [docs/deployment.md](docs/deployment.md) | install, systemd, TLS proxy, clients, migration, backups, security, troubleshooting |
 | [docs/configuration.md](docs/configuration.md) | every config option, CLI command, environment variable and endpoint |
 | [docs/features.md](docs/features.md) | what works, and the known limits of each area |
 | [docs/data-format.md](docs/data-format.md) | the import/export data format, for writing converters from other servers and for GDPR exports |
-| [docs/client-testing.md](docs/client-testing.md) | checklist and test data for trying DAVx5, iOS/macOS and Thunderbird |
+| [docs/client-testing.md](docs/client-testing.md) | checklist, test data and evidence template for real-client verification |
 | [docs/roadmap.md](docs/roadmap.md) | what comes next |
 | [deploy/](deploy) | systemd unit, example config and env file, Caddy and nginx configs |
 
 ## Quick start (development)
 
-Needs Go 1.27+ and a MariaDB/MySQL database you can write to:
+Needs Go 1.27.4+ and a MariaDB/MySQL database you can write to:
 
 ```sh
 mysql -e "CREATE DATABASE whitegopher CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
@@ -97,9 +97,9 @@ CI additionally runs the black-box conformance suite
 built from the change (see the `caldavtest` job in `.github/workflows/ci.yml`).
 The build fails on any recorded `FAIL` outside the two explicitly excluded,
 documented floating-time/`VTIMEZONE` cases; `SKIP`s are expected and fine —
-they cover optional features (locking, ACL, DeltaV, DASL, arbitrary dead
-properties, ...) that whitegopher does not advertise or only implements at a
-SHOULD level. The job creates three throwaway
+they cover optional features whitegopher does not advertise (locking, ACL,
+DeltaV, DASL, ...) and SHOULD-level behavior it deliberately does not implement
+(arbitrary dead properties). The job creates three throwaway
 users (alice, bob, charlie — the third enables the multi-sharee cases) with
 `useradd -insecure-cheap-argon`, which hashes their passwords with the minimal
 argon2id parameters (m=8, t=1, p=1): every request authenticates, and the
