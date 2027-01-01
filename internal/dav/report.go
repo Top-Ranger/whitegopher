@@ -17,6 +17,7 @@ import (
 
 	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/index"
+	"github.com/Top-Ranger/whitegopher/internal/obs"
 	"github.com/Top-Ranger/whitegopher/internal/sched"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
@@ -496,6 +497,7 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		s.fail(w, r, err)
 		return
 	}
+	filterStarted := time.Now()
 	for i, o := range cands {
 		o, err = s.objectForUser(u, c, o)
 		if err != nil {
@@ -505,6 +507,7 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		cands[i] = o
 	}
 	var hits []store.Object
+	var stats filterStats
 	for _, o := range cands {
 		parsed, err := index.Parse(o.Data)
 		if err != nil {
@@ -512,12 +515,19 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		}
 		evaluator, evalErr := icaltime.NewEvaluator(parsed, req.fallback)
 		if evalErr != nil {
+			stats.observe(evalErr)
 			evaluator = nil
 		}
-		if matchComp(parsed.Component, top, evaluator) {
+		if matchCompObserved(parsed.Component, top, evaluator, &stats) {
 			hits = append(hits, o)
 		}
 	}
+	s.Metrics.ObserveCalendarQuery(obs.CalendarQueryStats{
+		Candidates:   len(cands),
+		UnknownZones: stats.unknownZones,
+		Incomplete:   stats.incomplete,
+		Duration:     time.Since(filterStarted),
+	})
 	if err := s.respondObjects(w, u, c, pf, hits); err != nil {
 		s.fail(w, r, err)
 	}

@@ -19,20 +19,23 @@ especially), and the results decide the order of everything below.
 ### Floating-time and `VTIMEZONE`-aware filtering
 
 The architecture is in [time-handling.md](time-handling.md). Work packages 1–7
-are implemented; the remaining packages are proposals. Production
-`calendar-query` filtering now uses the shared evaluator after sharing
-projection and the version-aware SQL prefilter. Query/collection timezone
-fallbacks are parsed once per report and applied to each projected object. The
-first phase covers floating `DATE` and `DATE-TIME` values, IANA zones,
-fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
-indexing, and `calendar-query` filtering, targeting `19d.8`.
+are implemented. Package 8 has enabled `19d.8` and added automated release
+gates, but its real-client evidence gate remains open; packages 9–10 are still
+proposals. Production `calendar-query` filtering uses the shared evaluator after
+sharing projection and the version-aware SQL prefilter. Query/collection
+timezone fallbacks are parsed once per report and applied to each projected
+object. The first phase covers floating `DATE` and `DATE-TIME` values, IANA
+zones, fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
+indexing, and `calendar-query` filtering.
 
 The query `timezone` element is parsed, validated, and applied to floating and
 DATE values. Explicit UTC and `TZID` values ignore fallbacks; unknown,
-unsupported, and incomplete evaluations fail open. Enabling `19d.8` and
-release approval remain package 8. The chosen subset does not require forking
-`go-ical`; [go-ical issue #10](https://github.com/emersion/go-ical/issues/10)
-remains relevant to full embedded-zone support.
+unsupported, and incomplete evaluations fail open. `19d.8` passes in CI with an
+explicit PASS check. Real-client evidence and release approval remain package 8;
+see [timezone-results.md](client-testing/timezone-results.md). The chosen subset
+does not require forking `go-ical`;
+[go-ical issue #10](https://github.com/emersion/go-ical/issues/10) remains
+relevant to full embedded-zone support.
 
 #### Phase 1 work packages
 
@@ -126,7 +129,7 @@ passes.
   evaluations fail open, existing filter tests remain green, and no raw TZID is
   added to metric labels.
 
-**8. Prove conformance and release phase 1**
+**8. Prove conformance and release phase 1 (in progress; real-client evidence pending)**
 
 - Scope: enable only `19d.8-floating-time-filter-timezone`, add low-cardinality
   operational metrics, exercise real clients, measure candidate scans and
@@ -138,6 +141,11 @@ passes.
   static/host-independence builds pass; DAVx5, Apple, Thunderbird/Kontact,
   Evolution and Outlook/Exchange-style fixtures have recorded results; and
   documentation no longer describes phase 1 as merely proposed.
+- Current status: `19d.8` is enabled and passes with an explicit CI PASS check;
+  `19d.26` remains excluded. Metrics, static/race gates, binary/candidate
+  measurements, and automated fixtures are being verified. Real-client rows are
+  explicitly **Not run** in [timezone-results.md](client-testing/timezone-results.md),
+  so this package is not complete and phase 1 is not client-verified.
 
 #### Later work packages
 

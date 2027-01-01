@@ -13,18 +13,30 @@ import (
 
 	"github.com/Top-Ranger/whitegopher/internal/auth"
 	"github.com/Top-Ranger/whitegopher/internal/dav"
+	"github.com/Top-Ranger/whitegopher/internal/obs"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 	"github.com/Top-Ranger/whitegopher/internal/storetest"
 )
 
 func newServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newTestServer(t, nil)
+}
+
+func newServerWithMetrics(t *testing.T) (*httptest.Server, *obs.Metrics) {
+	t.Helper()
+	metrics := obs.New()
+	return newTestServer(t, metrics), metrics
+}
+
+func newTestServer(t *testing.T, metrics *obs.Metrics) *httptest.Server {
+	t.Helper()
 	st := storetest.New(t)
 	// Imported-style account: only an HA1, no argon2 hash.
 	if _, err := st.CreateUser(store.User{Username: "alice", DigestHA1: auth.HA1("alice", "R", "secret")}); err != nil {
 		t.Fatal(err)
 	}
-	s := &dav.Server{Store: st, Auth: &auth.Authenticator{Store: st, Realm: "R"}, BasePath: "/dav"}
+	s := &dav.Server{Store: st, Auth: &auth.Authenticator{Store: st, Realm: "R"}, Metrics: metrics, BasePath: "/dav"}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	return ts

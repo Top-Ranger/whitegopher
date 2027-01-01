@@ -1,11 +1,13 @@
 # Time handling architecture
 
-**Status: work packages 1–7 implemented; remaining work proposed.** Production
-`calendar-query` filtering uses the shared evaluator after sharing projection
-and the version-aware SQL prefilter. Old rows are backfilled in the background,
-and query/collection timezone fallbacks are parsed once per report and applied
-to each projected object. Enabling `19d.8` and releasing phase 1 remain work
-package 8.
+**Status: work packages 1–7 implemented; package 8 awaits real-client evidence.**
+Production `calendar-query` filtering uses the shared evaluator after sharing
+projection and the version-aware SQL prefilter. Old rows are backfilled in the
+background, and query/collection timezone fallbacks are parsed once per report
+and applied to each projected object. `19d.8` is enabled and passes in CI;
+`19d.26` remains excluded. Phase 1 is not client-verified or released while the
+real-client gates in [timezone-results.md](client-testing/timezone-results.md)
+remain open.
 
 ## 1. Decision
 
@@ -558,9 +560,9 @@ their own bounds or must bypass the base-object prefilter.
 | `internal/store/collection_copy.go` | Recompute bounds or store current-version `NULL` bounds during the separate collection-copy INSERT; never copy old bounds into a row marked current |
 | `internal/store/migrations/0021_time_index_version.sql` | Add the version column with old rows at version 1 |
 | `internal/store/` reindexer | Add bounded, idempotent, concurrency-safe reindexing and migration tests |
-| `internal/obs/` | Add low-cardinality unknown-zone, incomplete-evaluation, candidate-count, and duration metrics |
+| `internal/obs/` | WP8 adds fixed-cardinality unknown-zone, incomplete-evaluation, candidate-count, report-count, and duration metrics; raw TZIDs and unrecognized status labels are never exported |
 | `Makefile` | WP1 adds generation, generated-file freshness, and explicit IANA-update targets |
-| `.github/workflows/ci.yml` | WP1 adds the freshness check; remove only the `19d.8` exclusion after phase 1 passes; retain `19d.26` |
+| `.github/workflows/ci.yml` | WP1 adds the freshness check; WP8 enables `19d.8` with an explicit PASS requirement and adds static/host-independence and targeted race gates; `19d.26` remains excluded |
 | `go.mod` / `go.sum` | No change expected; generators and the ZIP loader use the standard library and existing modules remain pinned |
 
 ### Phase 2: consistent expansion and availability
@@ -595,9 +597,38 @@ Floating/date and unknown-zone objects will intentionally be scanned more often
 because their bounds are `NULL`. Phase 1 accepts that cost for correctness and
 retains the component SQL prefilter and per-object work caps.
 
-Add low-cardinality metrics for unknown zones, incomplete evaluations, candidate
-counts, and evaluation duration. Do not use raw TZID values as metric labels.
-They are untrusted and can create unbounded cardinality or expose calendar data.
+WP8 adds process-local Prometheus metrics for completed candidate-evaluation
+loops:
+
+- `whitegopher_calendar_query_reports_total` and
+  `whitegopher_calendar_query_candidates_total` count reports and objects
+  returned by SQL for precise evaluation. Their ratio gives the mean candidate
+  scan size; `TestCalendarQueryTimezoneMetrics` controls four stored objects and
+  proves three candidates per report because one bounded nonmatch is removed by
+  SQL. Two reports therefore record six candidates, not eight.
+- `whitegopher_calendar_query_unknown_zone_evaluations_total` counts unknown-zone
+  evaluation failures, not distinct zone names.
+- `whitegopher_calendar_query_incomplete_evaluations_total` has only the fixed
+  `status` labels `unsupported`, `limit-exceeded`, `invalid-value`, and `error`.
+- `whitegopher_calendar_query_evaluation_duration_seconds` is a histogram of the
+  sharing-projection, parsing, and precise-matching phase after the SQL query.
+
+No metric contains a raw TZID, collection, object, or user label. The exposition
+allowlist discards unrecognized incomplete-status keys as a second line of
+defense; untrusted names must not create cardinality or expose calendar data.
+
+Static size was measured with Go 1.27.5 on linux/amd64 using
+`CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags '-s -w'`:
+
+| Revision | Binary bytes | Delta from `main` |
+|---|---:|---:|
+| `main` (`4443119`) | 12,607,648 | — |
+| WP7 (`80978cf`) | 13,185,184 | 577,536 |
+| WP8 metrics | 13,189,280 | 581,632 |
+
+WP8 metrics add 4,096 bytes over WP7. The embedded IANA ZIP is 408,467 bytes.
+These are exact measurements for this toolchain and flag set, not a promise for
+other Go versions or targets.
 
 If measurements show a problem, the next optimization is a **bounded** cache or
 zone-aware index keyed by object ETag plus canonical zone/rules version. An
@@ -636,12 +667,14 @@ solution.
 
 ### Conformance and client tests
 
-- Enable `19d.8-floating-time-filter-timezone` only after the exact href sets
-  pass. Keep `19d.26-time-range-component-matrix` excluded until its separate
-  work is complete.
-- Extend `docs/client-testing/fixtures/` and `docs/client-testing.md` with
-  floating agenda/day queries, all-day boundaries, a Berlin/New York DST series,
-  and Outlook/Exchange-style Windows zones. Record exact client and OS versions.
+- `19d.8-floating-time-filter-timezone` is enabled and CI requires an explicit
+  PASS line, so a skip cannot satisfy the gate. Keep
+  `19d.26-time-range-component-matrix` excluded until its separate work is
+  complete.
+- `docs/client-testing/fixtures/` and `docs/client-testing.md` include floating
+  agenda/day queries, all-day boundaries, Berlin/New York DST series, and an
+  Outlook/Exchange-style Windows zone. Exact real-client and OS versions and
+  results remain required in [timezone-results.md](client-testing/timezone-results.md).
 - Exercise free/busy in phase 2; a filtering-only pass must not be treated as
   evidence that availability is correct.
 
@@ -671,7 +704,7 @@ below; steps 1–7 are complete:
 5. Add safe backfill and the version-aware SQL prefilter. **(Completed in work package 5.)**
 6. Parse query and collection timezone context. **(Completed in work package 6.)**
 7. Connect the shared evaluator to `calendar-query` filtering. **(Completed in work package 7.)**
-8. Pass `19d.8`, client tests, and the phase-1 release gate.
+8. Pass `19d.8`, client tests, and the phase-1 release gate. **`19d.8` passes; real-client evidence and release approval are pending.**
 
 Query-timezone parsing depended only on step 2 and could proceed in parallel
 with steps 3–5. Index writes, backfill, prefiltering, and filtering are separate

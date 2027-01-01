@@ -67,6 +67,7 @@ GNU date). Re-running it is safe; `--clean` removes the three collections.
 |---|---|
 | `allday.ics` | all-day event spanning two days, transparent |
 | `weekly-berlin.ics` | weekly series in `Europe/Berlin` with one deleted occurrence (`EXDATE`) and one moved to 11:00 (override) |
+| `windows-exchange.ics` | the same recurrence pattern with an Exchange-style `W. Europe Standard Time` zone, deletion, and moved override |
 | `newyork.ics` | event in `America/New_York` (15:00 there) |
 | `floating.ics` | no time zone at all |
 | `rich.ics` | unicode, escapes, long folded description, alarm, location, URL, category, class |
@@ -328,6 +329,9 @@ message text); the capture/log excerpt; whether it reproduces.
 ---
 
 ## 4. Record the results
+
+Current phase-1 timezone evidence and the unrun real-client release gates are
+tracked in [timezone-results.md](client-testing/timezone-results.md).
 
 Copy this table into an issue or a notes file and fill it in. Record the exact
 client and OS versions with the table, and put issue/evidence links in the last

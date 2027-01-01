@@ -161,11 +161,14 @@ with query-over-collection-over-UTC fallback, vendored IANA zones, fixed-offset
 `VTIMEZONE` components, and common Windows aliases. Arbitrary DST-bearing
 `VTIMEZONE` rules and timezone-aware expansion/free-busy remain later work;
 unknown, unsupported, and incomplete evaluations fail open and can return extra
-objects. See [time-handling.md](time-handling.md) for the exact boundary and
-[roadmap.md](roadmap.md) for remaining work; quotas count object data only, are
+objects. Automated `19d.8` conformance passes; real-client results remain
+incomplete and are tracked in
+[timezone-results.md](client-testing/timezone-results.md). See
+[time-handling.md](time-handling.md) for the exact boundary and
+[roadmap.md](roadmap.md) for remaining work. Quotas count object data only, are
 checked just before a write (so concurrent uploads can overshoot slightly) and
-do not stop scheduling from
-delivering invitations into a full mailbox; floating/DATE and unknown-zone
+do not stop scheduling from delivering invitations into a full mailbox;
+floating/DATE and unknown-zone
 objects remain unindexed, which keeps queries correct but slower;
 only `text/calendar` and `text/vcard` are served (PUT additionally accepts the
 legacy `text/x-vcard` alias, see above); if a series cannot be expanded

@@ -48,7 +48,8 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 	if n := cfg.Scheduling.MaxEmailsPerHour; n > 0 {
 		schedSvc.MailLimit = netx.NewLimiter(n, time.Hour)
 	}
-	davSrv := &dav.Server{Store: st, Auth: authn, BasePath: basePath, BaseURL: cfg.Admin.BaseURL, Sharing: shares, MaxBody: cfg.Limits.MaxRequestMiB << 20, DefaultQuota: cfg.Limits.DefaultQuotaMiB << 20, Sched: schedSvc}
+	metrics := obs.New()
+	davSrv := &dav.Server{Store: st, Auth: authn, Metrics: metrics, BasePath: basePath, BaseURL: cfg.Admin.BaseURL, Sharing: shares, MaxBody: cfg.Limits.MaxRequestMiB << 20, DefaultQuota: cfg.Limits.DefaultQuotaMiB << 20, Sched: schedSvc}
 
 	mux := http.NewServeMux()
 	mux.Handle("/", davSrv.Handler())
@@ -87,7 +88,6 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 			http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 		})
 	}
-	metrics := obs.New()
 	var accessLog *slog.Logger
 	if cfg.Log.Access {
 		accessLog = slog.Default()

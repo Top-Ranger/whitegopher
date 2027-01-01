@@ -31,6 +31,16 @@ jobs:
         env:
           WHITEGOPHER_TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/
         run: make test
+      - name: Static build and host-independence tests
+        env:
+          WHITEGOPHER_TEST_SKIP_DB: "1"
+        run: |
+          CGO_ENABLED=0 go build ./...
+          ZONEINFO=/nonexistent go test ./internal/icaltime ./internal/dav
+      - name: Targeted race tests
+        env:
+          WHITEGOPHER_TEST_SKIP_DB: "1"
+        run: go test -race ./internal/dav ./internal/icaltime ./internal/store ./internal/server
 
   # Black-box conformance run: caldavtest (Top-Ranger/caldavtest) against a
   # live server. Any FAIL fails the build; SKIPs are fine (optional features

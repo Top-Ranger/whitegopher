@@ -218,11 +218,42 @@ func (tm *textMatch) matchProperty(property *ical.Prop) bool {
 	return matched != (tm.Negate == "yes")
 }
 
+type filterStats struct {
+	unknownZones int
+	incomplete   map[string]int
+}
+
+func (s *filterStats) observe(err error) {
+	if s == nil || err == nil {
+		return
+	}
+	status := icaltime.StatusOf(err)
+	if status == icaltime.StatusUnknownZone {
+		s.unknownZones++
+		return
+	}
+	switch status {
+	case icaltime.StatusResolved:
+		return
+	case icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusInvalidValue:
+	default:
+		status = icaltime.StatusError
+	}
+	if s.incomplete == nil {
+		s.incomplete = make(map[string]int)
+	}
+	s.incomplete[string(status)]++
+}
+
 // matchComp reports whether component c satisfies filter f (whose name is
 // assumed to have been matched against c by the caller).
 func matchComp(c *ical.Component, f compFilter, evaluator *icaltime.Evaluator) bool {
+	return matchCompObserved(c, f, evaluator, nil)
+}
+
+func matchCompObserved(c *ical.Component, f compFilter, evaluator *icaltime.Evaluator, stats *filterStats) bool {
 	for _, pf := range f.PropFilters {
-		if !matchProp(c, pf, evaluator) {
+		if !matchPropObserved(c, pf, evaluator, stats) {
 			return false
 		}
 	}
@@ -248,10 +279,10 @@ func matchComp(c *ical.Component, f compFilter, evaluator *icaltime.Evaluator) b
 		}
 		found := false
 		for _, ch := range same {
-			if !matchComp(ch, compFilter{PropFilters: cf.PropFilters, CompFilters: cf.CompFilters}, evaluator) {
+			if !matchCompObserved(ch, compFilter{PropFilters: cf.PropFilters, CompFilters: cf.CompFilters}, evaluator, stats) {
 				continue
 			}
-			if cf.TimeRange == nil || overlaps(ch, rs, re, evaluator) {
+			if cf.TimeRange == nil || overlapsObserved(ch, rs, re, evaluator, stats) {
 				found = true
 				break
 			}
@@ -264,6 +295,10 @@ func matchComp(c *ical.Component, f compFilter, evaluator *icaltime.Evaluator) b
 }
 
 func matchProp(c *ical.Component, pf propFilter, evaluator *icaltime.Evaluator) bool {
+	return matchPropObserved(c, pf, evaluator, nil)
+}
+
+func matchPropObserved(c *ical.Component, pf propFilter, evaluator *icaltime.Evaluator, stats *filterStats) bool {
 	props := c.Props.Values(strings.ToUpper(pf.Name))
 	if pf.IsNotDefined != nil {
 		return len(props) == 0
@@ -281,6 +316,7 @@ func matchProp(c *ical.Component, pf propFilter, evaluator *icaltime.Evaluator) 
 			if evaluator != nil {
 				t, resolveErr := evaluator.DateTime(p)
 				if resolveErr != nil {
+					stats.observe(resolveErr)
 					if !timeEvaluationFailsOpen(resolveErr) {
 						continue
 					}
@@ -334,6 +370,10 @@ func overlapsSpan(s, e, rs, re time.Time) bool {
 
 // overlaps reports whether any instance of c overlaps [rs, re).
 func overlaps(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator) bool {
+	return overlapsObserved(c, rs, re, evaluator, nil)
+}
+
+func overlapsObserved(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator, stats *filterStats) bool {
 	if c.Name == ical.CompFreeBusy {
 		// RFC 4791 9.9: for VFREEBUSY the time-range test applies to
 		// the FREEBUSY periods, not to DTSTART/DTEND.
@@ -351,6 +391,7 @@ func overlaps(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator
 	}
 	result := evaluator.Occurrences(c, icaltime.Window{Start: rs, End: re})
 	if !result.Complete() {
+		stats.observe(result.Err)
 		return true
 	}
 	for _, instance := range result.Instances {

@@ -42,20 +42,42 @@ var methods = map[string]bool{
 
 type reqKey struct{ method, class string }
 
+type CalendarQueryStats struct {
+	Candidates   int
+	UnknownZones int
+	Incomplete   map[string]int
+	Duration     time.Duration
+}
+
+var calendarQueryIncompleteStatuses = []string{"unsupported", "limit-exceeded", "invalid-value", "error"}
+
 // Metrics aggregates HTTP request statistics.
 type Metrics struct {
 	started time.Time
 
-	mu       sync.Mutex
-	requests map[reqKey]int64
-	bucket   []int64 // cumulative-ready: count per upper bound, last is +Inf
-	sum      float64
-	count    int64
+	mu                 sync.Mutex
+	requests           map[reqKey]int64
+	bucket             []int64 // cumulative-ready: count per upper bound, last is +Inf
+	sum                float64
+	count              int64
+	calendarReports    int64
+	calendarCandidates int64
+	calendarUnknown    int64
+	calendarIncomplete map[string]int64
+	calendarBucket     []int64
+	calendarSum        float64
+	calendarCount      int64
 }
 
 // New returns an empty Metrics.
 func New() *Metrics {
-	return &Metrics{started: time.Now(), requests: map[reqKey]int64{}, bucket: make([]int64, len(buckets)+1)}
+	return &Metrics{
+		started:            time.Now(),
+		requests:           map[reqKey]int64{},
+		bucket:             make([]int64, len(buckets)+1),
+		calendarIncomplete: map[string]int64{},
+		calendarBucket:     make([]int64, len(buckets)+1),
+	}
 }
 
 func (m *Metrics) observe(method string, status int, d time.Duration) {
@@ -70,6 +92,25 @@ func (m *Metrics) observe(method string, status int, d time.Duration) {
 	m.bucket[i]++
 	m.sum += secs
 	m.count++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) ObserveCalendarQuery(stats CalendarQueryStats) {
+	if m == nil {
+		return
+	}
+	secs := stats.Duration.Seconds()
+	i := sort.SearchFloat64s(buckets, secs)
+	m.mu.Lock()
+	m.calendarReports++
+	m.calendarCandidates += int64(stats.Candidates)
+	m.calendarUnknown += int64(stats.UnknownZones)
+	for _, status := range calendarQueryIncompleteStatuses {
+		m.calendarIncomplete[status] += int64(stats.Incomplete[status])
+	}
+	m.calendarBucket[i]++
+	m.calendarSum += secs
+	m.calendarCount++
 	m.mu.Unlock()
 }
 
@@ -103,6 +144,15 @@ func (m *Metrics) Write(w io.Writer, db *sql.DB, version string) {
 	}
 	bucket := append([]int64(nil), m.bucket...)
 	sum, count := m.sum, m.count
+	calendarReports := m.calendarReports
+	calendarCandidates := m.calendarCandidates
+	calendarUnknown := m.calendarUnknown
+	calendarIncomplete := make(map[string]int64, len(m.calendarIncomplete))
+	for status, value := range m.calendarIncomplete {
+		calendarIncomplete[status] = value
+	}
+	calendarBucket := append([]int64(nil), m.calendarBucket...)
+	calendarSum, calendarCount := m.calendarSum, m.calendarCount
 	m.mu.Unlock()
 
 	fmt.Fprint(w, "# TYPE whitegopher_http_requests_total counter\n")
@@ -118,6 +168,25 @@ func (m *Metrics) Write(w io.Writer, db *sql.DB, version string) {
 	cum += bucket[len(buckets)]
 	fmt.Fprintf(w, "whitegopher_http_request_duration_seconds_bucket{le=\"+Inf\"} %d\n", cum)
 	fmt.Fprintf(w, "whitegopher_http_request_duration_seconds_sum %g\nwhitegopher_http_request_duration_seconds_count %d\n", sum, count)
+	fmt.Fprint(w, "# TYPE whitegopher_calendar_query_reports_total counter\n")
+	fmt.Fprintf(w, "whitegopher_calendar_query_reports_total %d\n", calendarReports)
+	fmt.Fprint(w, "# TYPE whitegopher_calendar_query_candidates_total counter\n")
+	fmt.Fprintf(w, "whitegopher_calendar_query_candidates_total %d\n", calendarCandidates)
+	fmt.Fprint(w, "# TYPE whitegopher_calendar_query_unknown_zone_evaluations_total counter\n")
+	fmt.Fprintf(w, "whitegopher_calendar_query_unknown_zone_evaluations_total %d\n", calendarUnknown)
+	fmt.Fprint(w, "# TYPE whitegopher_calendar_query_incomplete_evaluations_total counter\n")
+	for _, status := range calendarQueryIncompleteStatuses {
+		fmt.Fprintf(w, "whitegopher_calendar_query_incomplete_evaluations_total{status=%q} %d\n", status, calendarIncomplete[status])
+	}
+	fmt.Fprint(w, "# TYPE whitegopher_calendar_query_evaluation_duration_seconds histogram\n")
+	cum = 0
+	for i, le := range buckets {
+		cum += calendarBucket[i]
+		fmt.Fprintf(w, "whitegopher_calendar_query_evaluation_duration_seconds_bucket{le=%q} %d\n", strconv.FormatFloat(le, 'g', -1, 64), cum)
+	}
+	cum += calendarBucket[len(buckets)]
+	fmt.Fprintf(w, "whitegopher_calendar_query_evaluation_duration_seconds_bucket{le=\"+Inf\"} %d\n", cum)
+	fmt.Fprintf(w, "whitegopher_calendar_query_evaluation_duration_seconds_sum %g\nwhitegopher_calendar_query_evaluation_duration_seconds_count %d\n", calendarSum, calendarCount)
 }
 
 // Handler serves the metrics.
