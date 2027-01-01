@@ -510,7 +510,11 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		if err != nil {
 			continue
 		}
-		if matchComp(parsed.Component, top) {
+		evaluator, evalErr := icaltime.NewEvaluator(parsed, req.fallback)
+		if evalErr != nil {
+			evaluator = nil
+		}
+		if matchComp(parsed.Component, top, evaluator) {
 			hits = append(hits, o)
 		}
 	}

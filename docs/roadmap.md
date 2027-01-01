@@ -18,17 +18,21 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-The architecture is in [time-handling.md](time-handling.md). Work packages 1–6
-are implemented; the remaining packages are proposals, and production query
-filtering has not changed. The SQL prefilter accepts every mismatched index
-version, and query/collection timezone fallbacks are parsed once per report. The first phase covers floating `DATE` and `DATE-TIME` values, IANA
-zones, fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
+The architecture is in [time-handling.md](time-handling.md). Work packages 1–7
+are implemented; the remaining packages are proposals. Production
+`calendar-query` filtering now uses the shared evaluator after sharing
+projection and the version-aware SQL prefilter. Query/collection timezone
+fallbacks are parsed once per report and applied to each projected object. The
+first phase covers floating `DATE` and `DATE-TIME` values, IANA zones,
+fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
 indexing, and `calendar-query` filtering, targeting `19d.8`.
 
-The query `timezone` element is now parsed and validated, but floating times
-are still matched as UTC until package 7 connects the evaluator. The chosen subset does not require forking `go-ical`;
-[go-ical issue #10](https://github.com/emersion/go-ical/issues/10) remains
-relevant to full embedded-zone support.
+The query `timezone` element is parsed, validated, and applied to floating and
+DATE values. Explicit UTC and `TZID` values ignore fallbacks; unknown,
+unsupported, and incomplete evaluations fail open. Enabling `19d.8` and
+release approval remain package 8. The chosen subset does not require forking
+`go-ical`; [go-ical issue #10](https://github.com/emersion/go-ical/issues/10)
+remains relevant to full embedded-zone support.
 
 #### Phase 1 work packages
 
@@ -36,9 +40,10 @@ Packages 1–3 left existing production call paths unchanged. Package 4 versions
 occurrence metadata and converts writers without enabling the new filtering.
 Package 5 adds the version-aware prefilter and background backfill, still
 without changing precise query evaluation. Package 6 parses query and
-collection timezone context without connecting it to matching. Packages 4–7
-can be separate pull requests but form **one release train**: do not release
-version-2 occurrence bounds or the new filtering until every writer,
+collection timezone context without connecting it to matching. Package 7
+connects that context and the shared evaluator to precise query filtering.
+Packages 4–7 can be separate pull requests but form **one release train**: do
+not release version-2 occurrence bounds or the new filtering until every writer,
 the backfill, the SQL prefilter, and the query path are integrated and package 8
 passes.
 
@@ -110,7 +115,7 @@ passes.
   `<C:valid-calendar-data/>`, valid unsupported zones remain typed unknown
   results, and tests prove explicit UTC and `TZID` values ignore fallbacks.
 
-**7. Connect the shared evaluator to `calendar-query`**
+**7. Connect the shared evaluator to `calendar-query` (completed)**
 
 - Scope: pass the evaluator through component, property and time-range matching
   in `internal/dav/calfilter.go`; remove its direct UTC recurrence calls and

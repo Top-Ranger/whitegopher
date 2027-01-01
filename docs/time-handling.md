@@ -1,10 +1,11 @@
 # Time handling architecture
 
-**Status: work packages 1–6 implemented; remaining work proposed.** Production
-query filtering has not changed; the occurrence SQL prefilter is version-aware,
-old rows are backfilled in the background, and query/collection timezone
-fallbacks are parsed once per report. This document records the target design
-and the completed data, resolution, recurrence, index, and writer packages.
+**Status: work packages 1–7 implemented; remaining work proposed.** Production
+`calendar-query` filtering uses the shared evaluator after sharing projection
+and the version-aware SQL prefilter. Old rows are backfilled in the background,
+and query/collection timezone fallbacks are parsed once per report and applied
+to each projected object. Enabling `19d.8` and releasing phase 1 remain work
+package 8.
 
 ## 1. Decision
 
@@ -60,18 +61,19 @@ review and regression isolation unnecessarily difficult.
 - The legacy `internal/index/index.go` occurrence bounds used `time.UTC` and
   received components after `VTIMEZONE` had been removed. WP4 replaces those
   bounds with the shared evaluator and the full calendar context. The legacy
-  `Span` helper remains for existing filtering paths until WP7.
-- `internal/dav/calfilter.go:222`, `internal/dav/calfilter.go:265`, and
-  `internal/dav/calfilter.go:319` repeat UTC parsing and recurrence evaluation.
-- `internal/dav/report.go` now parses zero or one query `timezone` element and
-  selects query-over-collection-over-UTC context once per report. The selected
-  fallback is stored for WP7; legacy floating-time matching still uses UTC.
+  `Span` helper remains for expansion and free/busy paths until phase 2.
+- `internal/dav/calfilter.go` repeated UTC parsing and recurrence evaluation.
+  WP7 replaces those calls with the shared evaluator for component and
+  property time-range matching.
+- `internal/dav/report.go` parses zero or one query `timezone` element and
+  selects query-over-collection-over-UTC context once per report. WP7 constructs
+  an evaluator for each projected object with that selected fallback.
 - `internal/dav/caldata.go:237` and `internal/sched/freebusy.go:31` have their
   own UTC recurrence paths. Leaving them unchanged while advertising universal
   timezone support would produce inconsistent client behavior.
 - `internal/store/objects.go` uses persisted `first_occ`/`last_occ` values as a
   SQL prefilter. WP5 makes every mismatched version a candidate and backfills
-  old rows; precise query evaluation remains a WP7 change.
+  old rows; WP7 applies precise shared-evaluator filtering after that prefilter.
 - Fixed-offset parsing was private to validation. It now belongs to the shared
   resolver, and recurrence-ID validation uses the same evaluator as indexing.
 
@@ -205,8 +207,11 @@ true only for an authoritative resolved result. Unknown zones, unsupported
 forms, and cap exhaustion return `Complete() == false` with the status and
 diagnostic error in `Result.Err`; any partial instances are not authoritative.
 Call it on a master component to evaluate the whole family. The single-override
-path is for independent or orphan evaluation and must not be combined with a
-second evaluation of the same family.
+path evaluates an independent or orphan override. WP7 evaluates each component
+for its own property filters and selects only instances whose `Source` is that
+component. Master evaluation suppresses moved and cancelled originals, while
+separate override evaluation supplies the moved instance without reintroducing
+the original-time false positive.
 
 Parse a query or collection zone document once per report, not once per object.
 WP6 accepts zero or one direct `C:timezone` child of `calendar-query`. XML
@@ -215,8 +220,8 @@ XML elements, and structurally invalid iCalendar objects fail with `403` and
 `<C:valid-calendar-data/>`. A valid query zone short-circuits collection
 parsing. Without one, the stored collection `calendar-timezone` is parsed with
 the same `parseTimezone` helper used by MKCALENDAR and PROPPATCH. The selected
-`*icaltime.Fallback` is stored on `calendarQueryReq` for WP7; `nil` represents
-the UTC fallback.
+`*icaltime.Fallback` is stored on `calendarQueryReq` and passed to each
+projected object's evaluator; `nil` represents the UTC fallback.
 
 Structural parsing does not resolve the TZID. A well-formed custom or otherwise
 unsupported zone therefore remains valid input and produces
@@ -495,7 +500,7 @@ AND (time_index_version <> ? OR first_occ IS NULL OR first_occ <= ?)
 ```
 
 Using `<>`, rather than only `<`, also makes downgrades safe. WP5 implements
-this prefilter; precise query evaluation remains a WP7 change.
+this prefilter; WP7 applies precise shared-evaluator filtering to the candidates.
 
 `server.Run` starts `Store.RunTimeIndexReindexer` after `store.Open` has run
 migrations, and joins the worker during shutdown. CLI import/export and other
@@ -545,7 +550,7 @@ their own bounds or must bypass the base-object prefilter.
 | `internal/index/recurrence.go` | Move or wrap capped iteration through the shared evaluator; remove independent recurrence semantics |
 | `internal/dav/props.go` | WP6 exposes the shared exactly-one-`VTIMEZONE` parser to collection and query paths while retaining compatible PROPPATCH behavior |
 | `internal/dav/report.go` | WP6 parses zero/one query `timezone` values, including escaped XML and CDATA, rejects duplicates/malformed documents, and selects query over collection fallback; WP7 constructs evaluators |
-| `internal/dav/calfilter.go` | Pass the evaluator through component/property matching; remove direct `DateTime(time.UTC)` and `RecurrenceSet(time.UTC)` calls; implement typed fail-open behavior |
+| `internal/dav/calfilter.go` | WP7 passes the evaluator through component/property matching, removes direct `DateTime(time.UTC)` and `RecurrenceSet(time.UTC)` calls, selects source-specific override instances, and implements typed fail-open behavior |
 | `internal/dav/handlers.go` | Populate current index metadata on every object write and revalidation path |
 | `internal/importer/importer.go` | Populate the same metadata during import |
 | `internal/sched/service.go` | Populate metadata on scheduling writes or deliberately store current-version `NULL` bounds |
@@ -620,6 +625,10 @@ solution.
   never authoritative partial results.
 - Query XML with escaped data and CDATA, duplicate/malformed timezone elements,
   query override, collection fallback, and UTC fallback.
+- Exact `calendar-query` href sets for query/collection/UTC fallback, fixed
+  offsets, IANA and Windows zones, floating/DATE values, DST recurrence, and
+  moved/cancelled overrides; unknown, unsupported, and cap-limited evaluations
+  fail open.
 - Old/new/mismatched index versions, concurrent reindex/write behavior,
   idempotent reindexing, and proof that old rows cannot be filtered out by stale
   bounds.
@@ -653,7 +662,7 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; steps 1–6 are complete:
+below; steps 1–7 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives. **(Completed in work package 2.)**
@@ -661,7 +670,7 @@ below; steps 1–6 are complete:
 4. Version the index and convert every writer. **(Completed in work package 4.)**
 5. Add safe backfill and the version-aware SQL prefilter. **(Completed in work package 5.)**
 6. Parse query and collection timezone context. **(Completed in work package 6.)**
-7. Connect the shared evaluator to `calendar-query` filtering.
+7. Connect the shared evaluator to `calendar-query` filtering. **(Completed in work package 7.)**
 8. Pass `19d.8`, client tests, and the phase-1 release gate.
 
 Query-timezone parsing depended only on step 2 and could proceed in parallel

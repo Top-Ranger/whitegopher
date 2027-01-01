@@ -156,16 +156,17 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
 - Collections and objects both advertise their reports in
   `supported-report-set` (RFC 4791 §2, RFC 6352 §3).
 
-Limits: the `timezone` element of a `calendar-query` is ignored, so floating
-times are matched as UTC. Floating-time/`VTIMEZONE`-aware filtering is deferred
-rather than adding a timezone-database runtime dependency; the current
-`go-ical` blocker and possible future work are recorded in
-[roadmap.md](roadmap.md); quotas count object data only, are checked just before a write (so
-concurrent uploads can overshoot slightly) and do not stop scheduling from
-delivering invitations into a full mailbox; a time-range query
-matches a moved recurrence instance at its original time too (rare false
-positive); times with non-IANA `TZID`s (e.g. Windows zone names) are treated as
-unindexed, which keeps queries correct but slower;
+Limits: `calendar-query` filtering supports floating `DATE`/`DATE-TIME` values
+with query-over-collection-over-UTC fallback, vendored IANA zones, fixed-offset
+`VTIMEZONE` components, and common Windows aliases. Arbitrary DST-bearing
+`VTIMEZONE` rules and timezone-aware expansion/free-busy remain later work;
+unknown, unsupported, and incomplete evaluations fail open and can return extra
+objects. See [time-handling.md](time-handling.md) for the exact boundary and
+[roadmap.md](roadmap.md) for remaining work; quotas count object data only, are
+checked just before a write (so concurrent uploads can overshoot slightly) and
+do not stop scheduling from
+delivering invitations into a full mailbox; floating/DATE and unknown-zone
+objects remain unindexed, which keeps queries correct but slower;
 only `text/calendar` and `text/vcard` are served (PUT additionally accepts the
 legacy `text/x-vcard` alias, see above); if a series cannot be expanded
 reliably when `expand` is requested (unknown `TZID`, more instances than the
