@@ -544,6 +544,13 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		return
 	}
 	isCal := c.Kind == store.KindCalendar
+	sharedCalendar := isCal && c.Access != ""
+	// Read-only shares are rejected up front for address books, which have
+	// no per-user variants. Calendar shares are gated once, below, after the
+	// existing object is loaded: a read-only sharee may still PUT when the
+	// shared data is unchanged, because that write only updates their own
+	// private variant (TRANSP/VALARM) in object_user_data. Every path that
+	// creates an object or changes shared data is stopped by that gate.
 	if c.Access == store.AccessRead && !isCal {
 		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
 		return
@@ -645,7 +652,6 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	var oldData []byte
 	var prev store.Object
-	sharedCalendar := isCal && c.Access != ""
 	variantData := data
 	existing, getErr := s.Store.GetObject(c.ID, t.uri)
 	if getErr == nil {
@@ -659,18 +665,22 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 			writeError(w, http.StatusConflict, "<"+ns+":no-uid-conflict>"+hrefXML(href)+"</"+ns+":no-uid-conflict>")
 			return
 		}
-		if sharedCalendar {
+	} else if !errors.Is(getErr, store.ErrNotFound) {
+		s.fail(w, r, getErr)
+		return
+	}
+	if sharedCalendar {
+		if getErr == nil {
 			current, currentErr := s.objectForUser(u, c, existing)
 			if currentErr != nil {
 				s.fail(w, r, currentErr)
 				return
 			}
-			sharedSame := sharedCalendarDataEqual(current.Data, data)
-			if c.Access == store.AccessRead && !sharedSame {
-				writeError(w, http.StatusForbidden, "<D:need-privileges/>")
-				return
-			}
-			if sharedSame {
+			if sharedCalendarDataEqual(current.Data, data) {
+				// Only the caller's private data (TRANSP, VALARM) changes:
+				// store it as their own variant and leave the shared object
+				// untouched. This is the one write a read-only sharee may
+				// make, and it returns before the gate below.
 				if cond.IfNoneMatch != nil && cond.IfNoneMatch(current.ETag) || cond.IfMatch != nil && !cond.IfMatch(current.ETag) {
 					w.WriteHeader(http.StatusPreconditionFailed)
 					return
@@ -692,13 +702,14 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 				return
 			}
 		}
-	} else if !errors.Is(getErr, store.ErrNotFound) {
-		s.fail(w, r, getErr)
-		return
-	}
-	if sharedCalendar && c.Access == store.AccessRead && oldData == nil {
-		writeError(w, http.StatusForbidden, "<D:need-privileges/>")
-		return
+		// Single read-only gate for shared calendars. Everything that is not
+		// the private-variant update above reaches it: creating an object
+		// (getErr != nil) or changing shared data. Both are forbidden for
+		// read-only sharees; read-write sharees continue.
+		if c.Access == store.AccessRead {
+			writeError(w, http.StatusForbidden, "<D:need-privileges/>")
+			return
+		}
 	}
 	var variants []store.UserObject
 	if isCal {
@@ -970,6 +981,25 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, u store.User, t 
 					return
 				}
 				oldData = prev.Data
+				if c.Access != "" && m != nil {
+					// A shared calendar serves a per-user variant whose ETag
+					// differs from the base object's, and GET/PROPFIND/REPORT
+					// all return the variant ETag. If-Match must therefore be
+					// evaluated against the variant the client holds; the
+					// store still guards on the base ETag read above, so a
+					// concurrent change to the shared object fails too.
+					cur, cerr := s.objectForUser(u, c, prev)
+					if cerr != nil {
+						s.fail(w, r, cerr)
+						return
+					}
+					if !m(cur.ETag) {
+						w.WriteHeader(http.StatusPreconditionFailed)
+						return
+					}
+					baseETag := prev.ETag
+					m = func(etag string) bool { return etag == baseETag }
+				}
 			}
 		}
 		err := s.Store.DeleteObject(c.ID, t.uri, m)

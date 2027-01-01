@@ -508,6 +508,10 @@ func (s *Server) propfind(w http.ResponseWriter, r *http.Request, u store.User, 
 				return
 			}
 			for _, o := range objs {
+				if o, err = s.objectForUser(u, c, o); err != nil {
+					s.fail(w, r, err)
+					return
+				}
 				out = append(out, s.objectRes(u, c, o))
 			}
 		}
@@ -523,6 +527,10 @@ func (s *Server) propfind(w http.ResponseWriter, r *http.Request, u store.User, 
 		}
 		for _, o := range objs {
 			if o.URI == t.uri {
+				if o, err = s.objectForUser(u, c, o); err != nil {
+					s.fail(w, r, err)
+					return
+				}
 				out = []resource{s.objectRes(u, c, o)}
 			}
 		}
