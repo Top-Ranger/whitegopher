@@ -15,6 +15,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/sched"
 	"github.com/Top-Ranger/whitegopher/internal/store"
@@ -373,20 +374,63 @@ func (s *Server) respondObjects(w http.ResponseWriter, u store.User, c store.Col
 	return nil
 }
 
-func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
-	var req struct {
-		Prop   *propList `xml:"DAV: prop"`
-		Filter struct {
-			Comps []compFilter `xml:"urn:ietf:params:xml:ns:caldav comp-filter"`
-			// RFC 4791 9.7: the filter element holds exactly one
-			// comp-filter and nothing else.
-			Extra []struct {
-				XMLName xml.Name
-			} `xml:",any"`
-		} `xml:"urn:ietf:params:xml:ns:caldav filter"`
+type timezoneXML struct {
+	Text  string `xml:",chardata"`
+	Extra []struct {
+		XMLName xml.Name
+	} `xml:",any"`
+}
+
+type calendarQueryReq struct {
+	Prop      *propList     `xml:"DAV: prop"`
+	Timezones []timezoneXML `xml:"urn:ietf:params:xml:ns:caldav timezone"`
+	Filter    struct {
+		Comps []compFilter `xml:"urn:ietf:params:xml:ns:caldav comp-filter"`
+		// RFC 4791 9.7: the filter element holds exactly one
+		// comp-filter and nothing else.
+		Extra []struct {
+			XMLName xml.Name
+		} `xml:",any"`
+	} `xml:"urn:ietf:params:xml:ns:caldav filter"`
+	fallback *icaltime.Fallback
+}
+
+func (r *calendarQueryReq) resolveFallback(c store.Collection) bool {
+	r.fallback = nil
+	if len(r.Timezones) > 1 {
+		return false
 	}
+	var query *icaltime.Fallback
+	if len(r.Timezones) == 1 {
+		if len(r.Timezones[0].Extra) > 0 {
+			return false
+		}
+		zone, ok := parseTimezone(r.Timezones[0].Text)
+		if !ok {
+			return false
+		}
+		query = &icaltime.Fallback{Zone: zone, Source: icaltime.ZoneSourceQuery}
+	}
+	var collection *icaltime.Fallback
+	if query == nil && c.Timezone != "" {
+		zone, ok := parseTimezone(c.Timezone)
+		if !ok {
+			return false
+		}
+		collection = &icaltime.Fallback{Zone: zone, Source: icaltime.ZoneSourceCollection}
+	}
+	r.fallback = icaltime.SelectFallback(query, collection)
+	return true
+}
+
+func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.User, c store.Collection, body []byte) {
+	var req calendarQueryReq
 	if err := xml.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "<C:valid-filter/>")
+		return
+	}
+	if !req.resolveFallback(c) {
+		writeError(w, http.StatusForbidden, "<C:valid-calendar-data/>")
 		return
 	}
 	// RFC 4791 7.8 with 1.3: an invalid filter fails the valid-filter

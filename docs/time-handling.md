@@ -1,10 +1,10 @@
 # Time handling architecture
 
-**Status: work packages 1–5 implemented; remaining work proposed.** Production
-query filtering has not changed; the occurrence SQL prefilter is version-aware
-and old rows are backfilled in the background. This document records the target
-design and the completed data, resolution, recurrence, index, and writer
-packages.
+**Status: work packages 1–6 implemented; remaining work proposed.** Production
+query filtering has not changed; the occurrence SQL prefilter is version-aware,
+old rows are backfilled in the background, and query/collection timezone
+fallbacks are parsed once per report. This document records the target design
+and the completed data, resolution, recurrence, index, and writer packages.
 
 ## 1. Decision
 
@@ -63,8 +63,9 @@ review and regression isolation unnecessarily difficult.
   `Span` helper remains for existing filtering paths until WP7.
 - `internal/dav/calfilter.go:222`, `internal/dav/calfilter.go:265`, and
   `internal/dav/calfilter.go:319` repeat UTC parsing and recurrence evaluation.
-- `internal/dav/report.go:376` does not parse the query's `timezone` element.
-  The collection's stored `Timezone` is available but unused during filtering.
+- `internal/dav/report.go` now parses zero or one query `timezone` element and
+  selects query-over-collection-over-UTC context once per report. The selected
+  fallback is stored for WP7; legacy floating-time matching still uses UTC.
 - `internal/dav/caldata.go:237` and `internal/sched/freebusy.go:31` have their
   own UTC recurrence paths. Leaving them unchanged while advertising universal
   timezone support would produce inconsistent client behavior.
@@ -208,6 +209,20 @@ path is for independent or orphan evaluation and must not be combined with a
 second evaluation of the same family.
 
 Parse a query or collection zone document once per report, not once per object.
+WP6 accepts zero or one direct `C:timezone` child of `calendar-query`. XML
+character data handles escaped payloads and CDATA; duplicate elements, nested
+XML elements, and structurally invalid iCalendar objects fail with `403` and
+`<C:valid-calendar-data/>`. A valid query zone short-circuits collection
+parsing. Without one, the stored collection `calendar-timezone` is parsed with
+the same `parseTimezone` helper used by MKCALENDAR and PROPPATCH. The selected
+`*icaltime.Fallback` is stored on `calendarQueryReq` for WP7; `nil` represents
+the UTC fallback.
+
+Structural parsing does not resolve the TZID. A well-formed custom or otherwise
+unsupported zone therefore remains valid input and produces
+`StatusUnknownZone` when the evaluator resolves an affected floating value.
+Explicit UTC and `TZID` values never consume either fallback.
+
 Location and parsed-zone caches are per evaluator/request. Do not add an
 unbounded global cache keyed by untrusted TZID strings. The generated Windows
 map is read-only and safe for concurrent use.
@@ -528,8 +543,8 @@ their own bounds or must bypass the base-object prefilter.
 | `internal/index/index.go` | Replace UTC span/bounds logic with the evaluator; apply the bound matrix; return index version metadata |
 | `internal/index/validate.go` | Move reusable fixed-offset parsing to `icaltime`; use the same zone/recurrence semantics for recurrence-ID validation; retain interoperability acceptance for unknown zones |
 | `internal/index/recurrence.go` | Move or wrap capped iteration through the shared evaluator; remove independent recurrence semantics |
-| `internal/dav/props.go` | Expose one shared parser for a document containing exactly one valid `VTIMEZONE`; retain compatible collection PROPPATCH behavior |
-| `internal/dav/report.go` | Parse zero/one query `timezone` values, including escaped XML and CDATA; reject duplicates/malformed documents; select query over collection fallback; construct evaluators |
+| `internal/dav/props.go` | WP6 exposes the shared exactly-one-`VTIMEZONE` parser to collection and query paths while retaining compatible PROPPATCH behavior |
+| `internal/dav/report.go` | WP6 parses zero/one query `timezone` values, including escaped XML and CDATA, rejects duplicates/malformed documents, and selects query over collection fallback; WP7 constructs evaluators |
 | `internal/dav/calfilter.go` | Pass the evaluator through component/property matching; remove direct `DateTime(time.UTC)` and `RecurrenceSet(time.UTC)` calls; implement typed fail-open behavior |
 | `internal/dav/handlers.go` | Populate current index metadata on every object write and revalidation path |
 | `internal/importer/importer.go` | Populate the same metadata during import |
@@ -638,18 +653,19 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; steps 1–5 are complete:
+below; steps 1–6 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives. **(Completed in work package 2.)**
 3. Add recurrence and duration evaluation. **(Completed in work package 3.)**
 4. Version the index and convert every writer. **(Completed in work package 4.)**
 5. Add safe backfill and the version-aware SQL prefilter. **(Completed in work package 5.)**
-6. Connect `calendar-query` filtering.
-7. Pass `19d.8`, client tests, and the phase-1 release gate.
+6. Parse query and collection timezone context. **(Completed in work package 6.)**
+7. Connect the shared evaluator to `calendar-query` filtering.
+8. Pass `19d.8`, client tests, and the phase-1 release gate.
 
-Query-timezone parsing depends only on step 2 and can proceed in parallel with
-steps 3–5. Index writes, backfill, prefiltering, and filtering are separate
+Query-timezone parsing depended only on step 2 and could proceed in parallel
+with steps 3–5. Index writes, backfill, prefiltering, and filtering are separate
 review units but one release train; intermediate packages must not be released
 as a partial feature. Expansion/free/busy and arbitrary embedded zones remain
 phase 2 and phase 3 respectively.

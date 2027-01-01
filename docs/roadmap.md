@@ -18,15 +18,15 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-The architecture is in [time-handling.md](time-handling.md). Work packages 1–5
+The architecture is in [time-handling.md](time-handling.md). Work packages 1–6
 are implemented; the remaining packages are proposals, and production query
-filtering has not changed. The SQL prefilter now accepts every mismatched index
-version. The first phase covers floating `DATE` and `DATE-TIME` values, IANA
+filtering has not changed. The SQL prefilter accepts every mismatched index
+version, and query/collection timezone fallbacks are parsed once per report. The first phase covers floating `DATE` and `DATE-TIME` values, IANA
 zones, fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
 indexing, and `calendar-query` filtering, targeting `19d.8`.
 
-The query `timezone` element is currently ignored and floating times are
-matched as UTC. The chosen subset does not require forking `go-ical`;
+The query `timezone` element is now parsed and validated, but floating times
+are still matched as UTC until package 7 connects the evaluator. The chosen subset does not require forking `go-ical`;
 [go-ical issue #10](https://github.com/emersion/go-ical/issues/10) remains
 relevant to full embedded-zone support.
 
@@ -35,9 +35,10 @@ relevant to full embedded-zone support.
 Packages 1–3 left existing production call paths unchanged. Package 4 versions
 occurrence metadata and converts writers without enabling the new filtering.
 Package 5 adds the version-aware prefilter and background backfill, still
-without changing precise query evaluation. Packages 4–7 can be separate pull
-requests but form **one release train**: do not
-release version-2 occurrence bounds or the new filtering until every writer,
+without changing precise query evaluation. Package 6 parses query and
+collection timezone context without connecting it to matching. Packages 4–7
+can be separate pull requests but form **one release train**: do not release
+version-2 occurrence bounds or the new filtering until every writer,
 the backfill, the SQL prefilter, and the query path are integrated and package 8
 passes.
 
@@ -99,7 +100,7 @@ passes.
   version, unevaluated rows are never marked current, and stale bounds cannot
   hide a matching object.
 
-**6. Parse query and collection timezone context**
+**6. Parse query and collection timezone context (completed)**
 
 - Scope: parse zero or one `calendar-query` `timezone` element, including
   escaped XML and CDATA, and construct the query-over-collection-over-UTC

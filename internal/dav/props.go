@@ -421,34 +421,36 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 	return true, true
 }
 
+func parseTimezone(data string) (*ical.Component, bool) {
+	parsed, err := index.Parse([]byte(strings.TrimSpace(data)))
+	if err != nil {
+		return nil, false
+	}
+	if v, _ := parsed.Props.Text(ical.PropVersion); v != "2.0" {
+		return nil, false
+	}
+	var zone *ical.Component
+	for _, child := range parsed.Children {
+		if child.Name != ical.CompTimezone || zone != nil {
+			return nil, false
+		}
+		zone = child
+	}
+	if zone == nil || len(zone.Props.Values(ical.PropTimezoneID)) != 1 {
+		return nil, false
+	}
+	if v, _ := zone.Props.Text(ical.PropTimezoneID); strings.TrimSpace(v) == "" {
+		return nil, false
+	}
+	return zone, true
+}
+
 // validTimezone reports whether data is a valid CALDAV:calendar-timezone
 // value (RFC 4791 5.2.2): an iCalendar object with exactly one VTIMEZONE
 // component, which must carry a TZID.
 func validTimezone(data string) bool {
-	cal, err := index.Parse([]byte(data))
-	if err != nil {
-		return false
-	}
-	if v, _ := cal.Props.Text(ical.PropVersion); v != "2.0" {
-		return false
-	}
-	var tz *ical.Component
-	for _, ch := range cal.Children {
-		if ch.Name != ical.CompTimezone {
-			return false
-		}
-		if tz != nil {
-			return false
-		}
-		tz = ch
-	}
-	if tz == nil {
-		return false
-	}
-	if v, _ := tz.Props.Text(ical.PropTimezoneID); strings.TrimSpace(v) == "" {
-		return false
-	}
-	return true
+	_, ok := parseTimezone(data)
+	return ok
 }
 
 // The collations the server supports and therefore advertises on collections
