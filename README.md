@@ -118,6 +118,12 @@ White Gopher is MIT. Direct dependencies are MIT/BSD/Apache-2.0 licensed except
 `github.com/go-sql-driver/mysql`, which is MPL-2.0 (file-level copyleft: it
 only affects modifications to that library's own files, not White Gopher).
 
+Vendored timezone data includes CLDR Windows-zone mappings under Unicode-3.0
+and Go's IANA `zoneinfo.zip` archive (IANA public-domain data with Go's
+BSD-3-Clause tooling). See the notices in [docs/licenses/](docs/licenses/).
+Generation is offline; `make check-generated` verifies that the committed
+artifacts match their pinned sources.
+
 ## Logo
 
 The logo is derived from the Go gopher, originally designed by

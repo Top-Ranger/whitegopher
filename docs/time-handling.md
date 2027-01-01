@@ -1,8 +1,8 @@
 # Time handling architecture
 
-**Status: proposed architecture; implementation has not started.** This document
-records the design decision and the changes required to implement it. It does
-not describe behavior that White Gopher already has.
+**Status: work package 1 implemented; remaining work proposed.** Production
+time filtering has not changed. This document records the target design and the
+completed data-pinning and generation package.
 
 ## 1. Decision
 
@@ -291,7 +291,7 @@ can be added later without changing the runtime architecture.
 
 ### 7.2 Generation workflow
 
-Add:
+Work package 1 adds:
 
 - `internal/icaltime/testdata/windowsZones.xml`: the exact pinned CLDR input;
 - `internal/icaltime/testdata/windowsZones.source.json`: source URL, immutable
@@ -307,31 +307,39 @@ names with the same vendored IANA ZIP used by the server, and formats sorted Go
 source. Normal builds and generation require **no network access**.
 
 Commit `windows_zones_gen.go`, `zoneinfo.zip`, and `zoneinfo.source.json` as
-required build inputs. `go build` does not run `go generate`: a clean checkout
-must build offline without generation. Missing generated Go source or a missing
-`go:embed` input must cause a compile error, never an empty alias map or a
-fallback to host timezone data.
+source artifacts. The generated Go file and ZIP are compile-time inputs;
+metadata is required by generation. `go build` does not run `go generate`: a
+clean checkout builds offline without generation. Missing generated Go source
+or a missing `go:embed` input causes a compile error, and missing metadata fails
+generation. Neither case falls back to an empty alias map or host timezone data.
 
-Add `make generate` and `make check-generated`. CI runs both generators and
-checks that all generated outputs (`windows_zones_gen.go`, `zoneinfo.zip`, and
-`zoneinfo.source.json`) have no diff before running tests. Updates consist of
-replacing the pinned inputs and metadata, regenerating, reviewing the diff, and
-running all target/DST tests. Do not fetch `main` during CI or release builds.
+`make generate` verifies the IANA archive and regenerates the Windows map.
+In CI, `make check-generated` fails if regeneration changes the generated map,
+ZIP, or IANA metadata; it runs before tests. CLDR updates consist of replacing
+the pinned XML and metadata, running `make generate`, reviewing the diff, and
+running all target tests. Do not fetch `main` during CI or release builds.
 
 ### 7.3 IANA data workflow
 
-Add `internal/icaltime/testdata/zoneinfo.zip` and
-`internal/icaltime/testdata/zoneinfo.source.json`. The metadata records the Go
-toolchain version, source URL, and ZIP SHA-256. A small `internal/gen/tzdata`
-command copies the archive byte-for-byte from the active Go toolchain's
-`lib/time/zoneinfo.zip` and regenerates that metadata. CI uses the Go version
-from `go.mod`, so a toolchain/data mismatch appears as a generated diff rather
-than silently changing production rules.
+The pinned `internal/icaltime/testdata/zoneinfo.zip` and
+`internal/icaltime/testdata/zoneinfo.source.json` record the Go toolchain
+version, immutable source commit and URL, and ZIP SHA-256. Normal generation
+only verifies the committed archive, metadata, and ZIP entries; it does not copy
+the active toolchain's archive. Go patch-version differences therefore cannot
+change the vendored rules.
 
-The runtime loader embeds this exact ZIP, looks up entries by exact name in
-memory, and never extracts archive paths to the filesystem. Generation is
-offline, and updating IANA rules is an intentional change to the vendored
-archive, metadata, index version, and tests—not something that happens
+An intentional update uses
+`make update-tzdata GO_TZ_SOURCE_COMMIT=<full-go-source-commit>`. The command
+copies the active Go toolchain's `lib/time/zoneinfo.zip` byte-for-byte, records
+`runtime.Version()` and the supplied commit, verifies the result, and
+regenerates the Windows map. It performs no network access; the maintainer
+supplies the commit after verifying the source. Review the archive, metadata,
+and mapping diff together. Once occurrence indexing lands, an IANA update also
+requires an index-version increment.
+
+The package embeds this exact ZIP. Work package 2 will add the runtime loader,
+which will look up entries by exact name in memory and never extract archive
+paths to the filesystem. Generation and updates are offline; rules never change
 independently on each host.
 
 ### 7.4 Go package evaluation
@@ -365,7 +373,7 @@ and Go's `lib/time/README`. Go's archive and tooling carry a BSD-3-Clause
 notice. Include both notices for the vendored archive and its provenance rather
 than assuming that a public-domain data statement removes all notice obligations.
 
-Required implementation changes:
+Work package 1 implements these notice requirements:
 
 1. Add the complete CLDR notice as `docs/licenses/Unicode-3.0.txt`, sourced from
    the same pinned CLDR release as the XML.
@@ -452,12 +460,12 @@ their own bounds or must bypass the base-object prefilter.
 | Area | Required changes |
 |---|---|
 | `internal/icaltime/` | Add zone parsing/resolution, wall-time and instant types, DST gap/fold handling, spans, durations, recurrence adapter, typed outcomes, caches, and unit tests |
-| `internal/icaltime/tzdata.go` | Embed and read the vendored IANA ZIP with `archive/zip` and `time.LoadLocationFromTZData`; never fall back to host zoneinfo |
-| `internal/icaltime/windows_zones*` | Add generated default alias map, lookup, provenance, and tests for every target |
-| `internal/icaltime/testdata/` | Add pinned CLDR XML, IANA ZIP, source metadata, and representative Windows/fixed-zone fixtures |
-| `internal/gen/windowszones/` | Add the offline deterministic Windows-map generator and tests |
-| `internal/gen/tzdata/` | Copy and fingerprint the active Go toolchain's IANA ZIP deterministically; test metadata and archive validation |
-| `docs/licenses/` | Add Unicode-3.0, IANA public-domain, and Go BSD-3-Clause notices and verify release inclusion |
+| `internal/icaltime/tzdata.go` | WP1 embeds the vendored IANA ZIP; WP2 adds the `archive/zip` reader and `time.LoadLocationFromTZData` loader; never fall back to host zoneinfo |
+| `internal/icaltime/windows_zones*` | WP1 adds the generated default alias map, lookup, provenance, and tests for every target; WP2 consumes it in the resolver |
+| `internal/icaltime/testdata/` | WP1 adds pinned CLDR XML, IANA ZIP, and source metadata; later packages add fixed-zone fixtures |
+| `internal/gen/windowszones/` | WP1 adds the offline deterministic Windows-map generator and tests |
+| `internal/gen/tzdata/` | WP1 adds offline verification and the explicit, deterministic active-toolchain update command with metadata/archive tests |
+| `docs/licenses/` | WP1 adds Unicode-3.0, IANA public-domain, and Go BSD-3-Clause notices and verifies release inclusion |
 | `internal/index/index.go` | Replace UTC span/bounds logic with the evaluator; apply the bound matrix; return index version metadata |
 | `internal/index/validate.go` | Move reusable fixed-offset parsing to `icaltime`; use the same zone/recurrence semantics for recurrence-ID validation; retain interoperability acceptance for unknown zones |
 | `internal/index/recurrence.go` | Move or wrap capped iteration through the shared evaluator; remove independent recurrence semantics |
@@ -472,8 +480,8 @@ their own bounds or must bypass the base-object prefilter.
 | `internal/store/migrations/0021_time_index_version.sql` | Add the version column with old rows at version 1 |
 | `internal/store/` reindexer | Add bounded, idempotent, concurrency-safe reindexing and migration tests |
 | `internal/obs/` | Add low-cardinality unknown-zone, incomplete-evaluation, candidate-count, and duration metrics |
-| `Makefile` | Add generation and generated-file freshness targets |
-| `.github/workflows/ci.yml` | Run the freshness check; remove only the `19d.8` exclusion after it passes; retain `19d.26` |
+| `Makefile` | WP1 adds generation, generated-file freshness, and explicit IANA-update targets |
+| `.github/workflows/ci.yml` | WP1 adds the freshness check; remove only the `19d.8` exclusion after phase 1 passes; retain `19d.26` |
 | `go.mod` / `go.sum` | No change expected; generators and the ZIP loader use the standard library and existing modules remain pinned |
 
 ### Phase 2: consistent expansion and availability
@@ -570,9 +578,10 @@ solution.
 
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
-[later work](roadmap.md#later-work-packages). The critical dependency chain is:
+[later work](roadmap.md#later-work-packages). The critical dependency chain is
+below; step 1 is complete:
 
-1. Pin generated data and notices.
+1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives.
 3. Add recurrence and duration evaluation.
 4. Version the index and convert every writer.

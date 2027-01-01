@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/unicode-org/cldr",
+  "release": "release-49",
+  "commit": "96e54b273d2da4ec6fbad350ba19ff23fa24a588",
+  "path": "common/supplemental/windowsZones.xml",
+  "source_url": "https://github.com/unicode-org/cldr/blob/96e54b273d2da4ec6fbad350ba19ff23fa24a588/common/supplemental/windowsZones.xml",
+  "sha256": "5f902f94106a396cb7774f0b0e1ca4dfecb686494045350c0b4935d378e3913b",
+  "license": "Unicode-3.0",
+  "license_file": "docs/licenses/Unicode-3.0.txt"
+}

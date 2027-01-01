@@ -18,11 +18,12 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-The proposed architecture is in [time-handling.md](time-handling.md). The
-architecture and work packages are proposals; the new behavior is not
-implemented. The first phase covers floating `DATE` and `DATE-TIME` values, IANA
-zones, fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
-indexing, and `calendar-query` filtering, targeting `19d.8`.
+The architecture is in [time-handling.md](time-handling.md). Work package 1 is
+implemented; the remaining packages are proposals, and production time
+filtering has not changed. The first phase covers floating `DATE` and
+`DATE-TIME` values, IANA zones, fixed-offset `VTIMEZONE` components, common
+Windows aliases, occurrence indexing, and `calendar-query` filtering, targeting
+`19d.8`.
 
 The query `timezone` element is currently ignored and floating times are
 matched as UTC. The chosen subset does not require forking `go-ical`;
@@ -37,7 +38,7 @@ version-2 occurrence bounds or the new filtering until every writer, the
 backfill, the SQL prefilter, and the query path are integrated and package 8
 passes.
 
-**1. Pin and generate the timezone data**
+**1. Pin and generate the timezone data (completed)**
 
 - Scope: add the pinned CLDR XML and Go IANA ZIP, source metadata and license
   notices, offline generators, the generated Windows-alias map, and
@@ -46,8 +47,9 @@ passes.
 - Done when: a clean checkout builds offline without running generation; the
   generated Go file, ZIP and metadata are committed and reproducible; every
   default Windows-alias target resolves against the vendored ZIP; and release
-  archives contain all required notices. Missing generated inputs must fail the
-  build, never select an empty map or host timezone data.
+  archives contain all required notices. Missing generated Go or ZIP inputs
+  fail the build, missing metadata fails generation, and neither case selects
+  an empty map or host timezone data.
 
 **2. Implement wall-time values and zone resolution**
 

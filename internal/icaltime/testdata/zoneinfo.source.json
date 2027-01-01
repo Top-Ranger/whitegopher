@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/golang/go",
+  "go_version": "go1.27.5",
+  "commit": "f5502b774a978526436e7e00b1ddcdd37467d183",
+  "path": "lib/time/zoneinfo.zip",
+  "source_url": "https://github.com/golang/go/blob/f5502b774a978526436e7e00b1ddcdd37467d183/lib/time/zoneinfo.zip",
+  "sha256": "b2d18a7c8fa8142097a48c99609fb3c92db5ee98bc740294e57eab8ae9f94779",
+  "license": "BSD-3-Clause",
+  "iana_notice": "public domain"
+}
