@@ -381,6 +381,10 @@ func TestCardConversionRefusal(t *testing.T) {
 	expect(t, st, 403, b)
 	has(t, b, "supported-address-data")
 
+	// RFC 6352 8.7: multiget without any href is a bad request.
+	st, b, _ = c.req("REPORT", "/dav/addressbooks/alice/cv/", `<a:addressbook-multiget xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data/></d:prop></a:addressbook-multiget>`)
+	expect(t, st, 400, b)
+
 	// The same rules apply to addressbook-query.
 	query := func(uid, version string) (int, string) {
 		body := `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:"><d:prop><d:getetag/><a:address-data content-type="text/vcard" version="` + version + `"/></d:prop><a:filter><a:prop-filter name="UID"><a:text-match>` + uid + `</a:text-match></a:prop-filter></a:filter></a:addressbook-query>`

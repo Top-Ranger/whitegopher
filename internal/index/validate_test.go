@@ -235,6 +235,12 @@ func TestCalendarRFC5545CardinalityAndStructure(t *testing.T) {
 		// RFC 4791 5.3.3: non-standard (X-) components must be accepted.
 		{"x-component ok", replace("END:VEVENT", "END:VEVENT\r\nBEGIN:X-WR-CALNAME\r\nEND:X-WR-CALNAME"), ""},
 		{"x-property ok", replace("DTEND:20260301T110000Z\r\n", "DTEND:20260301T110000Z\r\nX-CUSTOM-PROP;X-PARAM=1:value\r\n"), ""},
+		// RFC 4791 5.3.3: an X- component as the sole component carries no
+		// UID requirement and must be accepted unindexed.
+		{"x-component sole", []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:X-CALDAVTEST-EXT-COMPONENT\r\nX-PROP;X-PARAM=1:value\r\nEND:X-CALDAVTEST-EXT-COMPONENT\r\nEND:VCALENDAR\r\n"), ""},
+		// An X- component listed before the VEVENT must not hide the VEVENT's
+		// identity: the component and UID come from the first standard component.
+		{"x-component before vevent", []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:X-WR-CALNAME\r\nEND:X-WR-CALNAME\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260301T100000Z\r\nDTEND:20260301T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"), ""},
 	}
 	for _, c := range cases {
 		_, bad := Calendar(c.data, []string{"VEVENT"})

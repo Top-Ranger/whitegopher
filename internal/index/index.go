@@ -152,10 +152,25 @@ func calendar(data []byte, allowed []string, allowMissingDTSTAMP bool) (p Parsed
 	isXName := func(name string) bool {
 		return len(name) > 2 && (name[:2] == "X-" || name[:2] == "x-")
 	}
-	p.Component = main[0].Name
-	p.UID, _ = main[0].Props.Text(ical.PropUID)
-	if p.UID == "" {
-		return p, "<C:valid-calendar-data/>"
+	// The object's identity comes from the first standard (non-X-) component:
+	// RFC 4791 5.3.3 makes X- components opaque extensions with no UID
+	// requirement of their own. When every component is an X- extension the
+	// object carries no UID and is stored unindexed.
+	var primary *ical.Component
+	for _, c := range main {
+		if !isXName(c.Name) {
+			primary = c
+			break
+		}
+	}
+	if primary == nil {
+		p.Component = main[0].Name
+	} else {
+		p.Component = primary.Name
+		p.UID, _ = primary.Props.Text(ical.PropUID)
+		if p.UID == "" {
+			return p, "<C:valid-calendar-data/>"
+		}
 	}
 	for _, c := range main {
 		if isXName(c.Name) {
