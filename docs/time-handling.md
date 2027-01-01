@@ -1,8 +1,8 @@
 # Time handling architecture
 
-**Status: work package 1 implemented; remaining work proposed.** Production
+**Status: work packages 1–2 implemented; remaining work proposed.** Production
 time filtering has not changed. This document records the target design and the
-completed data-pinning and generation package.
+completed data, wall-time, and zone-resolution packages.
 
 ## 1. Decision
 
@@ -169,8 +169,8 @@ calendar-query REPORT
 object writes / reindexer ───────► same evaluator, without query fallback
 ```
 
-The public API is deliberately expressed in calendar semantics rather than XML
-or SQL types. A sketch, not a requirement to preserve these exact names:
+The public API is expressed in calendar semantics rather than XML or SQL types.
+Work package 2 provides:
 
 ```go
 type Fallback struct {
@@ -178,17 +178,21 @@ type Fallback struct {
     Source ZoneSource      // query, collection, or none
 }
 
-type Evaluator struct { /* object zones, fallback, per-evaluation caches */ }
-
+func SelectFallback(query, collection *Fallback) *Fallback
 func NewEvaluator(object *ical.Calendar, fallback *Fallback) (*Evaluator, error)
+func ParseWallTime(p *ical.Prop) (WallTime, error)
+func ResolveWall(w WallTime, loc *time.Location, gap GapPolicy) (time.Time, error)
+func (e *Evaluator) Resolve(p *ical.Prop) (ResolvedValue, error)
 func (e *Evaluator) DateTime(p *ical.Prop) (time.Time, error)
-func (e *Evaluator) Span(c *ical.Component) (Span, error)
-func (e *Evaluator) Occurrences(c *ical.Component, w Window) (Result, error)
+func (e *Evaluator) DateSpan(start, end *ical.Prop) (Span, error)
 ```
 
-`Result` carries instances plus completeness/unknown status. `Instance`
-contains start, end, recurrence identity, and the source component. Errors are
-typed so callers can implement the failure matrix above.
+`ResolvedValue` retains the original `WallTime` and its resolved instant.
+`DateSpan` accepts only DATE values and returns an exclusive end, using the next
+calendar date when the end is omitted. `StatusOf` preserves resolved, invalid,
+unknown-zone, unsupported, limit-exceeded, and ordinary-error outcomes. Work
+package 3 will add occurrence results containing instances, recurrence identity,
+and completeness status.
 
 Parse a query or collection zone document once per report, not once per object.
 Location and parsed-zone caches are per evaluator/request. Do not add an
@@ -199,36 +203,37 @@ A blank `time/tzdata` import is **not sufficient** for this design: Go prefers
 host zoneinfo when it exists and uses the embedded copy only as a fallback.
 That would make results and persisted bounds depend on the deployment host.
 
-Instead, vendor Go's `lib/time/zoneinfo.zip` and load it with `archive/zip`.
-For each requested name, read that entry and call
-`time.LoadLocationFromTZData`; never fall back to host data. Parse the ZIP
-central directory once with `sync.OnceValues`, return any embedded-data error
-explicitly, and cache loaded locations per evaluator. The ZIP is about 408 KB
-in the current Go toolchain, comparable to the roughly 450 KB `time/tzdata`
-increase, but gives every host and test the same rules.
+The work package 2 loader reads Go's vendored `lib/time/zoneinfo.zip` with
+`archive/zip`. It parses the central directory once with `sync.OnceValues`,
+looks up entries by exact name in memory, and calls
+`time.LoadLocationFromTZData`; it never extracts files or falls back to host
+data. Each evaluator caches loaded locations and lookup failures independently.
+The approximately 408 KB ZIP gives every host and test the same rules.
 
 ## 6. Date-time and recurrence algorithm
 
 ### 6.1 Wall time is distinct from an instant
 
-Introduce a small wall-time representation containing calendar fields and the
-value form. A floating or zoned local time must not be converted to UTC before
-recurrence fields are evaluated: doing so turns a daily 09:00 rule into a fixed
-UTC-time rule across DST.
+`WallTime` contains calendar fields, the value form, and any TZID. A floating or
+zoned local time is not converted to UTC before recurrence fields are evaluated:
+doing so would turn a daily 09:00 rule into a fixed UTC-time rule across DST.
+UTC is used only as a zone-free field container in `WallTime.Naive`.
 
-Zone resolution maps wall fields to an instant. Instant arithmetic is used only
-where the RFC requires exact duration.
-
-Go does not guarantee which side of a DST transition `time.Date` chooses. The
-zone resolver therefore needs explicit transition handling and tests:
+`ResolveWall` maps those fields to an instant without relying on `time.Date`'s
+unspecified transition choice. It verifies candidate instants against the
+original fields and applies these rules:
 
 - for a repeated local time, select the **first** occurrence as RFC 5545 §3.3.5
   requires;
 - for an explicit local value in a gap, use the offset in force **before** the
   gap;
 - for an RRULE-generated nonexistent local time, omit that occurrence as the
-  recurrence rules require. This is different from normalizing an explicit
-  property value in a gap.
+  recurrence rules require. `GapReject` returns `ErrNonexistentWallTime` so work
+  package 3 can distinguish this from normalizing an explicit property value.
+
+Instant arithmetic is used only where the RFC requires exact duration. DATE
+spans resolve each midnight separately, preserving 23-, 24-, and 25-hour calendar
+days and an exclusive end.
 
 ### 6.2 Recurrence sets
 
@@ -337,10 +342,10 @@ supplies the commit after verifying the source. Review the archive, metadata,
 and mapping diff together. Once occurrence indexing lands, an IANA update also
 requires an index-version increment.
 
-The package embeds this exact ZIP. Work package 2 will add the runtime loader,
-which will look up entries by exact name in memory and never extract archive
-paths to the filesystem. Generation and updates are offline; rules never change
-independently on each host.
+The package embeds this exact ZIP. The work package 2 loader looks up entries by
+exact name in memory and never extracts archive paths to the filesystem.
+Generation and updates are offline; rules never change independently on each
+host.
 
 ### 7.4 Go package evaluation
 
@@ -459,9 +464,9 @@ their own bounds or must bypass the base-object prefilter.
 
 | Area | Required changes |
 |---|---|
-| `internal/icaltime/` | Add zone parsing/resolution, wall-time and instant types, DST gap/fold handling, spans, durations, recurrence adapter, typed outcomes, caches, and unit tests |
-| `internal/icaltime/tzdata.go` | WP1 embeds the vendored IANA ZIP; WP2 adds the `archive/zip` reader and `time.LoadLocationFromTZData` loader; never fall back to host zoneinfo |
-| `internal/icaltime/windows_zones*` | WP1 adds the generated default alias map, lookup, provenance, and tests for every target; WP2 consumes it in the resolver |
+| `internal/icaltime/` | WP2 adds value forms, typed outcomes, zone resolution, DST gap/fold handling, DATE spans, caches, and tests; WP3 adds durations and the recurrence adapter |
+| `internal/icaltime/tzdata.go` | WP1 embeds the vendored IANA ZIP; WP2 adds the deterministic `archive/zip` reader and `time.LoadLocationFromTZData` loader in `zoneinfo.go`; never fall back to host zoneinfo |
+| `internal/icaltime/windows_zones*` | WP1 adds the generated default alias map, lookup, provenance, and target tests; WP2 consumes it in the resolver |
 | `internal/icaltime/testdata/` | WP1 adds pinned CLDR XML, IANA ZIP, and source metadata; later packages add fixed-zone fixtures |
 | `internal/gen/windowszones/` | WP1 adds the offline deterministic Windows-map generator and tests |
 | `internal/gen/tzdata/` | WP1 adds offline verification and the explicit, deterministic active-toolchain update command with metadata/archive tests |
@@ -579,10 +584,10 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; step 1 is complete:
+below; steps 1–2 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
-2. Add wall-time and zone primitives.
+2. Add wall-time and zone primitives. **(Completed in work package 2.)**
 3. Add recurrence and duration evaluation.
 4. Version the index and convert every writer.
 5. Add safe backfill and the version-aware SQL prefilter.

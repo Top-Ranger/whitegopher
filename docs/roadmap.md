@@ -18,8 +18,8 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-The architecture is in [time-handling.md](time-handling.md). Work package 1 is
-implemented; the remaining packages are proposals, and production time
+The architecture is in [time-handling.md](time-handling.md). Work packages 1–2
+are implemented; the remaining packages are proposals, and production time
 filtering has not changed. The first phase covers floating `DATE` and
 `DATE-TIME` values, IANA zones, fixed-offset `VTIMEZONE` components, common
 Windows aliases, occurrence indexing, and `calendar-query` filtering, targeting
@@ -51,7 +51,7 @@ passes.
   fail the build, missing metadata fails generation, and neither case selects
   an empty map or host timezone data.
 
-**2. Implement wall-time values and zone resolution**
+**2. Implement wall-time values and zone resolution (completed)**
 
 - Scope: add `internal/icaltime` value forms, typed evaluation results,
   fixed-offset/IANA/`X-LIC-LOCATION`/Windows resolution, the deterministic ZIP
