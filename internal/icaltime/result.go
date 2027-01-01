@@ -16,6 +16,16 @@ const (
 	StatusError         Status = "error"
 )
 
+type Result struct {
+	Instances []Instance
+	Status    Status
+	Err       error
+}
+
+func (r Result) Complete() bool {
+	return r.Status == StatusResolved
+}
+
 type EvalError struct {
 	Status Status
 	TZID   string
@@ -48,8 +58,12 @@ func StatusOf(err error) Status {
 	return StatusError
 }
 
+func statusErrorf(status Status, format string, args ...any) *EvalError {
+	return &EvalError{Status: status, Err: fmt.Errorf(format, args...)}
+}
+
 func invalidValuef(format string, args ...any) *EvalError {
-	return &EvalError{Status: StatusInvalidValue, Err: fmt.Errorf(format, args...)}
+	return statusErrorf(StatusInvalidValue, format, args...)
 }
 
 func unknownZonef(tzid, format string, args ...any) *EvalError {

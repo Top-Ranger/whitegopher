@@ -20,6 +20,7 @@ type Fallback struct {
 }
 
 type Evaluator struct {
+	object    *ical.Calendar
 	zones     map[string]*zoneDefinition
 	fallback  *zoneDefinition
 	locations map[string]locationResult
@@ -37,6 +38,7 @@ func SelectFallback(query, collection *Fallback) *Fallback {
 
 func NewEvaluator(object *ical.Calendar, fallback *Fallback) (*Evaluator, error) {
 	evaluator := &Evaluator{
+		object:    object,
 		zones:     make(map[string]*zoneDefinition),
 		locations: make(map[string]locationResult),
 	}

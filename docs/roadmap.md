@@ -18,7 +18,7 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-The architecture is in [time-handling.md](time-handling.md). Work packages 1–2
+The architecture is in [time-handling.md](time-handling.md). Work packages 1–3
 are implemented; the remaining packages are proposals, and production time
 filtering has not changed. The first phase covers floating `DATE` and
 `DATE-TIME` values, IANA zones, fixed-offset `VTIMEZONE` components, common
@@ -62,7 +62,7 @@ passes.
   boundaries, and DST gaps/folds. Results are identical with different host
   `ZONEINFO` settings; existing server paths still use their old code.
 
-**3. Implement recurrence, overrides, and durations**
+**3. Implement recurrence, overrides, and durations (completed)**
 
 - Scope: adapt `rrule-go` to naive wall time and implement `COUNT`, `UNTIL`,
   `RDATE`, `EXDATE`, recurrence identity, moved overrides, exact versus nominal

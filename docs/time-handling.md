@@ -1,8 +1,8 @@
 # Time handling architecture
 
-**Status: work packages 1–2 implemented; remaining work proposed.** Production
+**Status: work packages 1–3 implemented; remaining work proposed.** Production
 time filtering has not changed. This document records the target design and the
-completed data, wall-time, and zone-resolution packages.
+completed data, resolution, recurrence, override, and duration packages.
 
 ## 1. Decision
 
@@ -185,14 +185,23 @@ func ResolveWall(w WallTime, loc *time.Location, gap GapPolicy) (time.Time, erro
 func (e *Evaluator) Resolve(p *ical.Prop) (ResolvedValue, error)
 func (e *Evaluator) DateTime(p *ical.Prop) (time.Time, error)
 func (e *Evaluator) DateSpan(start, end *ical.Prop) (Span, error)
+func (e *Evaluator) Occurrences(c *ical.Component, w Window) Result
 ```
 
 `ResolvedValue` retains the original `WallTime` and its resolved instant.
 `DateSpan` accepts only DATE values and returns an exclusive end, using the next
 calendar date when the end is omitted. `StatusOf` preserves resolved, invalid,
-unknown-zone, unsupported, limit-exceeded, and ordinary-error outcomes. Work
-package 3 will add occurrence results containing instances, recurrence identity,
-and completeness status.
+unknown-zone, unsupported, limit-exceeded, and ordinary-error outcomes.
+
+`Occurrences` returns a `Result` containing `Instance` values with start, end,
+wall-time recurrence identity, and source component. `Window` uses an inclusive
+start and exclusive end; its zero value is unbounded. `Result.Complete()` is
+true only for an authoritative resolved result. Unknown zones, unsupported
+forms, and cap exhaustion return `Complete() == false` with the status and
+diagnostic error in `Result.Err`; any partial instances are not authoritative.
+Call it on a master component to evaluate the whole family. The single-override
+path is for independent or orphan evaluation and must not be combined with a
+second evaluation of the same family.
 
 Parse a query or collection zone document once per report, not once per object.
 Location and parsed-zone caches are per evaluator/request. Do not add an
@@ -241,7 +250,7 @@ Use `rrule-go` only as a calendar-field iterator over **naive wall times** (UTC
 is used as a zone-free field container, not as the event's actual timezone).
 Do not call `go-ical.Component.RecurrenceSet` for zoned values.
 
-The adapter must:
+The work package 3 adapter must:
 
 1. Parse `DTSTART` into wall fields and construct the rule set directly through
    the public `rrule-go` API.
@@ -262,9 +271,15 @@ The adapter must:
 7. Stop at the existing bounded work limit (currently 10,000 instances) and
    return `incomplete` rather than an authoritative partial answer.
 
-`RDATE` PERIOD values and `RANGE=THISANDFUTURE` must either be implemented with
-tests or return unsupported. They must not silently receive the old approximate
-behavior.
+COUNT and UNTIL are removed from the `rrule-go` options and enforced by the
+shared evaluator. EXDATE is applied after COUNT, while RDATE remains independent
+of COUNT. Date-list parsing and override collection share the same work cap.
+Overrides are applied after EXDATE; orphan overrides remain independent
+instances, consistent with the server's existing acceptance behavior.
+
+`RDATE` PERIOD values and `RANGE=THISANDFUTURE` return `StatusUnsupported`
+before expansion. They never silently receive approximate behavior or an
+authoritative partial result.
 
 ### 6.3 Ends and durations
 
@@ -464,7 +479,7 @@ their own bounds or must bypass the base-object prefilter.
 
 | Area | Required changes |
 |---|---|
-| `internal/icaltime/` | WP2 adds value forms, typed outcomes, zone resolution, DST gap/fold handling, DATE spans, caches, and tests; WP3 adds durations and the recurrence adapter |
+| `internal/icaltime/` | WP2 adds value forms and zone resolution; WP3 adds typed occurrence results, durations, recurrence, overrides, and the work cap; WP4 integrates occurrence indexing |
 | `internal/icaltime/tzdata.go` | WP1 embeds the vendored IANA ZIP; WP2 adds the deterministic `archive/zip` reader and `time.LoadLocationFromTZData` loader in `zoneinfo.go`; never fall back to host zoneinfo |
 | `internal/icaltime/windows_zones*` | WP1 adds the generated default alias map, lookup, provenance, and target tests; WP2 consumes it in the resolver |
 | `internal/icaltime/testdata/` | WP1 adds pinned CLDR XML, IANA ZIP, and source metadata; later packages add fixed-zone fixtures |
@@ -584,11 +599,11 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; steps 1–2 are complete:
+below; steps 1–3 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives. **(Completed in work package 2.)**
-3. Add recurrence and duration evaluation.
+3. Add recurrence and duration evaluation. **(Completed in work package 3.)**
 4. Version the index and convert every writer.
 5. Add safe backfill and the version-aware SQL prefilter.
 6. Connect `calendar-query` filtering.
