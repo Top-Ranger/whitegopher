@@ -208,6 +208,12 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	// RFC 4791 7.9 / RFC 6352 8.7: the multiget element MUST contain one or
+	// more DAV:href elements; an empty list is a bad request.
+	if len(req.Hrefs) == 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	pf, err := req.Prop.propfind()
 	if err != nil {
 		if errors.Is(err, errUnsupportedAddressData) {

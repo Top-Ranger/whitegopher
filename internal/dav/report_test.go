@@ -94,6 +94,10 @@ func TestCalendarReports(t *testing.T) {
 	expect(t, st, 207, b)
 	has(t, b, "Lunch with Bob", "404 Not Found", "zzz.ics")
 
+	// RFC 4791 7.9: multiget without any href is a bad request.
+	st, b, _ = c.req("REPORT", "/dav/calendars/alice/w/", `<c:calendar-multiget `+calNS+`><d:prop><d:getetag/><c:calendar-data/></d:prop></c:calendar-multiget>`)
+	expect(t, st, 400, b)
+
 	// Wrong report type for this collection.
 	st, b, _ = c.req("REPORT", "/dav/calendars/alice/w/", `<a:addressbook-query xmlns:a="urn:ietf:params:xml:ns:carddav"/>`)
 	expect(t, st, 403, b)

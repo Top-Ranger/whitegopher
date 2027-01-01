@@ -38,3 +38,39 @@ func TestOccurrenceBounds(t *testing.T) {
 		t.Error("bad version accepted")
 	}
 }
+
+func TestCalendarXComponentIdentity(t *testing.T) {
+	// RFC 4791 5.3.3: an X- component as the sole component is accepted
+	// without a UID; the object is stored unindexed under the X- name.
+	sole := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:X-CALDAVTEST-EXT-COMPONENT\r\nX-PROP:value\r\nEND:X-CALDAVTEST-EXT-COMPONENT\r\nEND:VCALENDAR\r\n")
+	p, bad := Calendar(sole, []string{"VEVENT", "VTODO"})
+	if bad != "" {
+		t.Fatalf("x-component sole rejected: %s", bad)
+	}
+	if p.Component != "X-CALDAVTEST-EXT-COMPONENT" {
+		t.Errorf("component = %q, want X-CALDAVTEST-EXT-COMPONENT", p.Component)
+	}
+	if p.UID != "" {
+		t.Errorf("uid = %q, want empty", p.UID)
+	}
+
+	// When an X- component precedes the VEVENT, identity still comes from
+	// the first standard component, not from document order.
+	mixed := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:X-WR-CALNAME\r\nEND:X-WR-CALNAME\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260301T100000Z\r\nDTEND:20260301T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	p, bad = Calendar(mixed, []string{"VEVENT"})
+	if bad != "" {
+		t.Fatalf("x-component before vevent rejected: %s", bad)
+	}
+	if p.Component != "VEVENT" {
+		t.Errorf("component = %q, want VEVENT", p.Component)
+	}
+	if p.UID != "u" {
+		t.Errorf("uid = %q, want u", p.UID)
+	}
+
+	// A standard component without a UID is still rejected.
+	noUID := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260301T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	if _, bad := Calendar(noUID, []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Errorf("vevent without uid: got %q, want <C:valid-calendar-data/>", bad)
+	}
+}
