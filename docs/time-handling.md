@@ -1,0 +1,613 @@
+# Time handling architecture
+
+**Status: proposed architecture; implementation has not started.** This document
+records the design decision and the changes required to implement it. It does
+not describe behavior that White Gopher already has.
+
+## 1. Decision
+
+Implement a shared time evaluator for this compatibility subset:
+
+- UTC date-times;
+- floating `DATE-TIME` and `DATE` values;
+- IANA time zone names, using a vendored IANA `zoneinfo.zip` and
+  `time.LoadLocationFromTZData`;
+- exactly supported fixed-offset `VTIMEZONE` components;
+- common Windows/Exchange names through a generated CLDR alias table;
+- recurrence evaluation for the forms White Gopher already accepts, with an
+  explicit unknown/unsupported result instead of silently wrong answers.
+
+The first implementation phase covers **`calendar-query` time-range filtering,
+the occurrence index, and validation needed to make those correct**. The
+evaluator is shared infrastructure for later expansion and free/busy work; it
+is not a second filtering-only timezone implementation.
+
+Arbitrary custom DST-bearing `VTIMEZONE` rules, territory-specific Exchange
+history, and the complete RFC 4791 time-range matrix are **not** in the first
+phase. In particular, `19d.26` remains a separate conformance project.
+
+### Why this approach
+
+This subset covers the common floating-time, Apple/IANA, fixed-offset test, and
+Microsoft-generated cases without forking `go-ical`, adding a runtime timezone
+service, or making White Gopher depend on the host's zoneinfo installation. It
+also has a safe upgrade path: old occurrence indexes cannot hide events after
+the semantics change.
+
+Full embedded-`VTIMEZONE` support remains valuable, but it is a substantially
+different project involving observance transitions, historical rules, and
+recurrence edge cases. Combining it with this compatibility work would make
+review and regression isolation unnecessarily difficult.
+
+## 2. Options considered
+
+| Option | Assessment | Decision |
+|---|---|---|
+| Leave the current UTC behavior | Ordinary sync/display often works, but supplied query/collection zones are ignored; filtered views and free/busy can be wrong | Reject as the target, acceptable only as a temporary state |
+| Floating time + IANA only | Useful, but does not cover fixed-offset `19d.8` fixtures or common Windows/Exchange identifiers | Reject as insufficient |
+| **Floating + IANA + fixed-offset `VTIMEZONE` + Windows aliases** | Covers the common cases with a small, auditable data table and no `go-ical` fork | **Choose** |
+| Full arbitrary `VTIMEZONE` | Best eventual interoperability, but requires a real observance/transition engine and much broader recurrence work | Defer to a later phase |
+| Fork or replace `go-ical` and the recurrence package | Adds maintenance and mixes parser/recurrence migration with timezone semantics | Reject for this phase |
+| Add a Windows-mapping Go package | Possible, but the evaluated modules add maintenance/version risks without removing the need for CLDR notices or semantic tests | Reject; generate a small internal table instead |
+
+## 3. Current problems the design must fix
+
+- `go-ical`'s `Prop.DateTime` resolves `TZID` with `time.LoadLocation`; it does
+  not resolve an embedded `VTIMEZONE`. Its `RecurrenceSet` accepts only a
+  default `*time.Location`.
+- `internal/index/index.go:608` and `internal/index/index.go:683` compute spans
+  and occurrence bounds with `time.UTC`. `occurrenceBounds` receives components
+  after `VTIMEZONE` has been removed, so it lacks the context needed for
+  embedded-zone resolution.
+- `internal/dav/calfilter.go:222`, `internal/dav/calfilter.go:265`, and
+  `internal/dav/calfilter.go:319` repeat UTC parsing and recurrence evaluation.
+- `internal/dav/report.go:376` does not parse the query's `timezone` element.
+  The collection's stored `Timezone` is available but unused during filtering.
+- `internal/dav/caldata.go:237` and `internal/sched/freebusy.go:31` have their
+  own UTC recurrence paths. Leaving them unchanged while advertising universal
+  timezone support would produce inconsistent client behavior.
+- `internal/store/objects.go:232` uses persisted `first_occ`/`last_occ` values
+  as a SQL prefilter. Old bounds can cause false negatives if the semantics
+  change without a versioned migration.
+- Fixed-offset parsing already exists in `internal/index/validate.go:204`, but
+  it is private to validation and cannot be reused by filtering and indexing.
+
+## 4. Semantic contract
+
+### 4.1 Value forms and fallback precedence
+
+| Value form | Resolution |
+|---|---|
+| UTC `DATE-TIME` ending in `Z` | Always UTC; never affected by a fallback zone |
+| Explicit `TZID` | Resolve the referenced object zone as described below; query and collection fallback zones do not override it |
+| Floating `DATE-TIME` (no `Z`, no `TZID`) | Query `timezone`, else collection `calendar-timezone`, else UTC |
+| `DATE` / all-day value | Same fallback precedence as floating `DATE-TIME`; preserve calendar-date and end-exclusive semantics |
+
+RFC 4791 §9.8 requires a query `timezone` to replace the collection
+`calendar-timezone` for floating/date values. It does not authorize
+reinterpreting explicit UTC or `TZID` values.
+
+A missing query and collection zone retains the current UTC fallback, which RFC
+4791 permits when no timezone information is supplied.
+
+### 4.2 Explicit `TZID` resolution order
+
+1. **Exact embedded fixed-offset definition.** Reuse and generalize the current
+   fixed-zone rules: one `STANDARD` or `DAYLIGHT` observance with a valid
+   `DTSTART`, no `RRULE` or `RDATE`, and identical, known `TZOFFSETFROM` and
+   `TZOFFSETTO` values. `-000000` means an unknown offset, not fixed UTC. This
+   definition wins over an IANA or Windows name, including when its offset
+   differs from the alias target.
+2. **Direct IANA name.** Resolve only through the internal loader backed by the
+   vendored IANA ZIP, never through host-dependent `time.LoadLocation`.
+3. **Embedded IANA hint.** A valid `X-LIC-LOCATION` or equivalent explicit IANA
+   hint may select the location when the TZID itself is not IANA. This is an
+   interoperability hint, not a new arbitrary-zone parser, and it must not
+   override a direct IANA match from step 2.
+4. **Windows alias.** Resolve the exact Windows identifier through the generated
+   CLDR default (`territory="001"`) mapping, then load the resulting IANA name.
+5. **Unknown.** Return a typed unknown-zone result. Never substitute UTC.
+
+For a full DST-bearing embedded zone whose name is also IANA or a Windows
+alias, steps 2–4 are a **documented approximation**: White Gopher uses the
+named location rather than interpreting the embedded observances. A fixed
+embedded definition remains exact because step 1 takes precedence.
+
+### 4.3 Support and failure matrix
+
+| Zone/form | Semantics | If resolution fails |
+|---|---|---|
+| UTC | Exact | Existing payload validation applies |
+| Supported floating/date fallback | Exact for the supplied supported zone | Unknown; do not use UTC silently |
+| Fixed-offset embedded zone | Exact | Unknown |
+| IANA | Exact relative to the vendored IANA ZIP version | Unknown |
+| Windows alias | CLDR default region plus vendored IANA rules; approximate for region/history | Unknown |
+| Arbitrary custom DST `VTIMEZONE` | Not implemented in phase 1 | Unknown |
+
+The evaluator distinguishes at least **resolved**, **unknown zone**,
+**unsupported recurrence form**, and **limit exceeded**. Callers must not
+collapse these into the current ambiguous `ok == false` behavior.
+
+- A structurally invalid query timezone fails with `403` and
+  `<C:valid-calendar-data/>`, as required by RFC 4791 §7.8.
+- A valid but unsupported query or collection zone produces an unknown result
+  for affected floating/date values. Filtering fails open (the object remains a
+  candidate), which can cause extra results but avoids silently dropping events.
+- An unknown object zone is unindexed and fails open during filtering.
+- An unsupported recurrence or exceeded evaluation cap is incomplete: the
+  object is unindexed or its affected bound is `NULL`, filtering fails open,
+  and expansion returns the original data rather than synthesized instances.
+- Invalid stored payload data continues through the existing validation
+  preconditions.
+
+These are explicit compatibility deviations, not claims of full RFC support.
+
+## 5. Component architecture
+
+Add `internal/icaltime`, owned by no HTTP or database layer. It may import
+`go-ical`, `rrule-go`, and the Go standard library. It must not import
+`internal/index`, `internal/dav`, `internal/sched`, or `internal/store`; those
+packages import it, preventing cycles.
+
+```text
+calendar-query REPORT
+  ├─ parsed query timezone (highest-priority fallback)
+  ├─ parsed collection calendar-timezone
+  └─ object calendar after per-user sharing projection
+                    │
+                    ▼
+            internal/icaltime.Evaluator
+                    │
+                    ├─ zone resolver
+                    │   ├─ embedded fixed-offset zones
+                    │   ├─ vendored IANA zoneinfo.zip
+                    │   └─ generated CLDR Windows aliases
+                    │
+                    └─ naive wall-clock recurrence adapter
+                            └─ rrule-go
+
+object writes / reindexer ───────► same evaluator, without query fallback
+```
+
+The public API is deliberately expressed in calendar semantics rather than XML
+or SQL types. A sketch, not a requirement to preserve these exact names:
+
+```go
+type Fallback struct {
+    Zone   *ical.Component // exactly one parsed VTIMEZONE; nil means UTC
+    Source ZoneSource      // query, collection, or none
+}
+
+type Evaluator struct { /* object zones, fallback, per-evaluation caches */ }
+
+func NewEvaluator(object *ical.Calendar, fallback *Fallback) (*Evaluator, error)
+func (e *Evaluator) DateTime(p *ical.Prop) (time.Time, error)
+func (e *Evaluator) Span(c *ical.Component) (Span, error)
+func (e *Evaluator) Occurrences(c *ical.Component, w Window) (Result, error)
+```
+
+`Result` carries instances plus completeness/unknown status. `Instance`
+contains start, end, recurrence identity, and the source component. Errors are
+typed so callers can implement the failure matrix above.
+
+Parse a query or collection zone document once per report, not once per object.
+Location and parsed-zone caches are per evaluator/request. Do not add an
+unbounded global cache keyed by untrusted TZID strings. The generated Windows
+map is read-only and safe for concurrent use.
+
+A blank `time/tzdata` import is **not sufficient** for this design: Go prefers
+host zoneinfo when it exists and uses the embedded copy only as a fallback.
+That would make results and persisted bounds depend on the deployment host.
+
+Instead, vendor Go's `lib/time/zoneinfo.zip` and load it with `archive/zip`.
+For each requested name, read that entry and call
+`time.LoadLocationFromTZData`; never fall back to host data. Parse the ZIP
+central directory once with `sync.OnceValues`, return any embedded-data error
+explicitly, and cache loaded locations per evaluator. The ZIP is about 408 KB
+in the current Go toolchain, comparable to the roughly 450 KB `time/tzdata`
+increase, but gives every host and test the same rules.
+
+## 6. Date-time and recurrence algorithm
+
+### 6.1 Wall time is distinct from an instant
+
+Introduce a small wall-time representation containing calendar fields and the
+value form. A floating or zoned local time must not be converted to UTC before
+recurrence fields are evaluated: doing so turns a daily 09:00 rule into a fixed
+UTC-time rule across DST.
+
+Zone resolution maps wall fields to an instant. Instant arithmetic is used only
+where the RFC requires exact duration.
+
+Go does not guarantee which side of a DST transition `time.Date` chooses. The
+zone resolver therefore needs explicit transition handling and tests:
+
+- for a repeated local time, select the **first** occurrence as RFC 5545 §3.3.5
+  requires;
+- for an explicit local value in a gap, use the offset in force **before** the
+  gap;
+- for an RRULE-generated nonexistent local time, omit that occurrence as the
+  recurrence rules require. This is different from normalizing an explicit
+  property value in a gap.
+
+### 6.2 Recurrence sets
+
+Use `rrule-go` only as a calendar-field iterator over **naive wall times** (UTC
+is used as a zone-free field container, not as the event's actual timezone).
+Do not call `go-ical.Component.RecurrenceSet` for zoned values.
+
+The adapter must:
+
+1. Parse `DTSTART` into wall fields and construct the rule set directly through
+   the public `rrule-go` API.
+2. Normalize `UNTIL` according to the `DTSTART` form. A UTC `UNTIL` for a zoned
+   series is compared as an instant; a floating `UNTIL` is compared as wall
+   time.
+3. Resolve each generated wall time through the zone resolver.
+4. Remove invalid/nonexistent RRULE occurrences **before applying `COUNT`**.
+   Allowing `rrule-go` to consume `COUNT` before this filtering would produce
+   too few valid instances.
+5. Merge `RDATE`, remove `EXDATE`, deduplicate, and sort by instant while
+   retaining recurrence identity.
+6. Apply recurrence overrides by recurrence identity, not only Unix seconds.
+   The key retains value form and wall fields so folds and local/UTC forms are
+   not confused. A moved override suppresses its original instance; the current
+   documented original-time false positive must not be copied into the new
+   evaluator.
+7. Stop at the existing bounded work limit (currently 10,000 instances) and
+   return `incomplete` rather than an authoritative partial answer.
+
+`RDATE` PERIOD values and `RANGE=THISANDFUTURE` must either be implemented with
+tests or return unsupported. They must not silently receive the old approximate
+behavior.
+
+### 6.3 Ends and durations
+
+- For `DATE-TIME` components with `DTEND` or `DUE`, RFC 5545 §3.8.5.3 applies
+  the same **exact duration** to each recurrence instance.
+- `DURATION` weeks and days are **nominal**. Add days/weeks as calendar-field
+  arithmetic first, then hours, minutes, and seconds as exact duration, in the
+  order required by RFC 5545 §3.3.6. A single `time.Duration` is insufficient
+  across DST.
+- `DATE` values retain calendar-date semantics and an exclusive end date; do
+  not reduce them to a fixed 24-hour duration across DST.
+- Overrides and `RDATE` PERIOD values can supply their own end and therefore
+  override the master duration.
+
+## 7. Windows alias data
+
+### 7.1 Data-format decision
+
+| Approach | Assessment | Decision |
+|---|---|---|
+| Handwritten common-name map | Small, but incomplete, hard to audit, and unclear provenance | Reject |
+| Parse CLDR XML at runtime with `go:embed` | Avoids generated Go, but adds startup/lazy error paths and ships all territory data even though phase 1 uses defaults | Reject for now |
+| **`go generate` from vendored, pinned XML** | Deterministic offline builds, tiny read-only runtime map, reproducible updates, CI can detect drift | **Choose** |
+| External Go mapping module | Removes local generator work but adds dependency and data-version risk | Reject after evaluation below |
+
+The generated table contains only the default `territory="001"` mappings in
+phase 1. The complete source XML remains vendored so territory-aware generation
+can be added later without changing the runtime architecture.
+
+### 7.2 Generation workflow
+
+Add:
+
+- `internal/icaltime/testdata/windowsZones.xml`: the exact pinned CLDR input;
+- `internal/icaltime/testdata/windowsZones.source.json`: source URL, immutable
+  CLDR commit/release, and expected SHA-256;
+- `internal/gen/windowszones/main.go`: a standard-library-only generator;
+- `internal/icaltime/windows_zones_gen.go`: deterministic, sorted generated
+  output;
+- `go:generate` directives in `internal/icaltime` for both data generators.
+
+The generator verifies the input checksum, requires exactly one default mapping
+per Windows name, rejects empty or ambiguous default targets, validates target
+names with the same vendored IANA ZIP used by the server, and formats sorted Go
+source. Normal builds and generation require **no network access**.
+
+Commit `windows_zones_gen.go`, `zoneinfo.zip`, and `zoneinfo.source.json` as
+required build inputs. `go build` does not run `go generate`: a clean checkout
+must build offline without generation. Missing generated Go source or a missing
+`go:embed` input must cause a compile error, never an empty alias map or a
+fallback to host timezone data.
+
+Add `make generate` and `make check-generated`. CI runs both generators and
+checks that all generated outputs (`windows_zones_gen.go`, `zoneinfo.zip`, and
+`zoneinfo.source.json`) have no diff before running tests. Updates consist of
+replacing the pinned inputs and metadata, regenerating, reviewing the diff, and
+running all target/DST tests. Do not fetch `main` during CI or release builds.
+
+### 7.3 IANA data workflow
+
+Add `internal/icaltime/testdata/zoneinfo.zip` and
+`internal/icaltime/testdata/zoneinfo.source.json`. The metadata records the Go
+toolchain version, source URL, and ZIP SHA-256. A small `internal/gen/tzdata`
+command copies the archive byte-for-byte from the active Go toolchain's
+`lib/time/zoneinfo.zip` and regenerates that metadata. CI uses the Go version
+from `go.mod`, so a toolchain/data mismatch appears as a generated diff rather
+than silently changing production rules.
+
+The runtime loader embeds this exact ZIP, looks up entries by exact name in
+memory, and never extracts archive paths to the filesystem. Generation is
+offline, and updating IANA rules is an intentional change to the vendored
+archive, metadata, index version, and tests—not something that happens
+independently on each host.
+
+### 7.4 Go package evaluation
+
+| Package | Finding | Decision |
+|---|---|---|
+| `time/tzdata` (standard library) | Helps binaries without host zoneinfo, but prefers host data when present and therefore is not deterministic | Do not rely on a blank import alone |
+| `time.LoadLocationFromTZData` + `archive/zip` (standard library) | Loads a specific TZif entry from the vendored ZIP and bypasses host data | **Use** |
+| [`4d63.com/tz`](https://github.com/leighmcculloch/go-tz) | MIT/Go BSD notices and predictable embedded loading, but deprecated in 2020 with data from Go 1.15 | Reject; use the small standard-library loader instead |
+| Existing `go-ical` | Useful parser/component model, but its date-time and recurrence helpers cannot resolve this design's zones | Keep for parsing/encoding; bypass those helpers |
+| Existing `teambition/rrule-go` | Useful for naive wall-clock rule iteration | Keep with the adapter above |
+| `golang.org/x/text` | Already present, but does not provide the required Windows mapping or recurrence semantics | No change |
+| [`winianatz`](https://github.com/thommeo/winianatz) | MIT; territory-aware API and generated CLDR data, but a small single-maintainer module whose latest tag (`v0.0.2`) is from 2025-09-02 | Do not add; useful only as a cross-check reference |
+| [`wtz.go`](https://github.com/yaegashi/wtz.go) | BSD-3-Clause, but latest tag is from 2020 and its table is old | Reject |
+| [`windowsiana`](https://github.com/young-zhang/windowsiana) | Exposes a mutable global map and explicitly warns about mapping reliability | Reject |
+
+No new module dependency is expected. Most importantly, using a mapping package
+would not remove the CLDR notice obligation or the need to test historical/DST
+behavior. A future full-`VTIMEZONE` package can be evaluated independently in
+the later phase rather than changing parser and recurrence stacks now.
+
+## 8. Licensing and notices
+
+CLDR is under **Unicode License v3**, SPDX **`Unicode-3.0`**. It is permissive
+and compatible with this MIT-licensed project; there is no copyleft blocker.
+The license requires the copyright and permission notice to accompany copies of
+the data/software or associated documentation.
+
+The IANA time zone database is in the **public domain**, as stated by both IANA
+and Go's `lib/time/README`. Go's archive and tooling carry a BSD-3-Clause
+notice. Include both notices for the vendored archive and its provenance rather
+than assuming that a public-domain data statement removes all notice obligations.
+
+Required implementation changes:
+
+1. Add the complete CLDR notice as `docs/licenses/Unicode-3.0.txt`, sourced from
+   the same pinned CLDR release as the XML.
+2. Preserve the XML's existing copyright header.
+3. Put source commit, input SHA-256, and a Unicode License v3 reference in the
+   generated file header. Do not remove notices during regeneration.
+4. Add `docs/licenses/IANA-tzdb.txt` with the IANA public-domain statement and
+   Go's `lib/time/README`, plus `docs/licenses/Go-BSD-3-Clause.txt` with Go's
+   license. Record the ZIP's Go version and SHA-256 in its source metadata.
+5. Record CLDR and IANA data in the documentation/license inventory when the
+   data is added. The release Makefile already copies `docs/`, so verify that
+   release archives contain all notices; binaries distributed separately must
+   be accompanied by the same associated documentation.
+6. Copy only the necessary data files, not Unicode Technical Standard #35 text.
+   The CLDR repository's additional terms for the specification publication are
+   not a reason to reproduce that publication in White Gopher.
+
+No legal blocker was found, but notice preservation is an acceptance criterion,
+not an optional cleanup.
+
+## 9. Occurrence indexing and migration
+
+### 9.1 Bound rules
+
+The SQL prefilter is only an optimization; precise evaluation remains
+authoritative. Bounds must never exclude a possible match.
+
+| Object/evaluation | `first_occ` | `last_occ` |
+|---|---|---|
+| Fully resolved, finite occurrences | Minimum known start | Maximum known end |
+| Unbounded recurrence with a known earliest start | Known minimum | `NULL` |
+| Floating `DATE-TIME` or `DATE` | `NULL` | `NULL` |
+| Unknown zone or unsupported evaluation | `NULL` when the earliest is uncertain | `NULL` when the latest is uncertain |
+| Cap exceeded/incomplete evaluation | Conservative known bound or `NULL` | `NULL` |
+
+Floating/date objects remain unindexed even when a collection fallback is
+present: a later query can override that fallback. Explicit IANA, Windows, and
+fixed-offset bounds do not depend on the collection fallback.
+
+Aggregate bounds across components conservatively. One unknown component can
+force the corresponding aggregate bound to `NULL`.
+
+### 9.2 Version every index row
+
+Add migration `0021_time_index_version.sql` with a non-null
+`time_index_version` column defaulting to `1`. The new evaluator starts at
+version `2`.
+
+`store.Object` and `index.Parsed` carry the version. Every write path sets the
+current version, including PUT, COPY/MOVE, import, scheduling delivery, and
+sharing merges. Unknown bounds may be `NULL`, but the row still records which
+semantics produced them.
+
+The SQL prefilter treats **every different version** as a candidate:
+
+```sql
+AND (time_index_version <> ? OR last_occ IS NULL OR last_occ >= ?)
+AND (time_index_version <> ? OR first_occ IS NULL OR first_occ <= ?)
+```
+
+Using `<>`, rather than only `<`, also makes downgrades safe.
+
+Start a bounded background reindexer after migrations so the server can serve
+immediately. Process old rows in small batches and update with a compare-and-swap
+on the old version so a concurrent write is not overwritten. Failure leaves the
+row at its old version, preserving correct but slower queries; it must never
+mark an unevaluated row current.
+
+Increment the index version whenever evaluator semantics, the vendored IANA
+ZIP, or CLDR mappings can change bounds. This is a release checklist item. Changing a
+collection's `calendar-timezone` does not itself require reindexing because
+floating/date rows are `NULL` and explicit-zone bounds are independent of that
+fallback.
+
+Sharing projection currently changes private `TRANSP`/`VALARM` data, not the
+shared event's time fields. Filtering still runs after `objectForUser`, on the
+exact projected data. If variants later gain independent time fields, they need
+their own bounds or must bypass the base-object prefilter.
+
+## 10. Required code changes
+
+### Phase 1: chosen compatibility subset
+
+| Area | Required changes |
+|---|---|
+| `internal/icaltime/` | Add zone parsing/resolution, wall-time and instant types, DST gap/fold handling, spans, durations, recurrence adapter, typed outcomes, caches, and unit tests |
+| `internal/icaltime/tzdata.go` | Embed and read the vendored IANA ZIP with `archive/zip` and `time.LoadLocationFromTZData`; never fall back to host zoneinfo |
+| `internal/icaltime/windows_zones*` | Add generated default alias map, lookup, provenance, and tests for every target |
+| `internal/icaltime/testdata/` | Add pinned CLDR XML, IANA ZIP, source metadata, and representative Windows/fixed-zone fixtures |
+| `internal/gen/windowszones/` | Add the offline deterministic Windows-map generator and tests |
+| `internal/gen/tzdata/` | Copy and fingerprint the active Go toolchain's IANA ZIP deterministically; test metadata and archive validation |
+| `docs/licenses/` | Add Unicode-3.0, IANA public-domain, and Go BSD-3-Clause notices and verify release inclusion |
+| `internal/index/index.go` | Replace UTC span/bounds logic with the evaluator; apply the bound matrix; return index version metadata |
+| `internal/index/validate.go` | Move reusable fixed-offset parsing to `icaltime`; use the same zone/recurrence semantics for recurrence-ID validation; retain interoperability acceptance for unknown zones |
+| `internal/index/recurrence.go` | Move or wrap capped iteration through the shared evaluator; remove independent recurrence semantics |
+| `internal/dav/props.go` | Expose one shared parser for a document containing exactly one valid `VTIMEZONE`; retain compatible collection PROPPATCH behavior |
+| `internal/dav/report.go` | Parse zero/one query `timezone` values, including escaped XML and CDATA; reject duplicates/malformed documents; select query over collection fallback; construct evaluators |
+| `internal/dav/calfilter.go` | Pass the evaluator through component/property matching; remove direct `DateTime(time.UTC)` and `RecurrenceSet(time.UTC)` calls; implement typed fail-open behavior |
+| `internal/dav/handlers.go` | Populate current index metadata on every object write and revalidation path |
+| `internal/importer/importer.go` | Populate the same metadata during import |
+| `internal/sched/service.go` | Populate metadata on scheduling writes or deliberately store current-version `NULL` bounds |
+| `internal/store/objects.go` | Scan/write/version rows and make SQL prefilters version-aware |
+| `internal/store/collection_copy.go` | Recompute bounds or store current-version `NULL` bounds during the separate collection-copy INSERT; never copy old bounds into a row marked current |
+| `internal/store/migrations/0021_time_index_version.sql` | Add the version column with old rows at version 1 |
+| `internal/store/` reindexer | Add bounded, idempotent, concurrency-safe reindexing and migration tests |
+| `internal/obs/` | Add low-cardinality unknown-zone, incomplete-evaluation, candidate-count, and duration metrics |
+| `Makefile` | Add generation and generated-file freshness targets |
+| `.github/workflows/ci.yml` | Run the freshness check; remove only the `19d.8` exclusion after it passes; retain `19d.26` |
+| `go.mod` / `go.sum` | No change expected; generators and the ZIP loader use the standard library and existing modules remain pinned |
+
+### Phase 2: consistent expansion and availability
+
+These changes are required before claiming consistent timezone behavior beyond
+filtering:
+
+- `internal/dav/caldata.go` and `withData` call chain: pass query/collection
+  context into `expand`, `limit-recurrence-set`, and period limiting. Until an
+  object can be evaluated completely, return original unexpanded data.
+- `internal/sched/freebusy.go`: resolve floating/date values using each
+  object's own collection fallback, not the requester’s zone or UTC; preserve
+  per-user `TRANSP` variants.
+- `internal/sched/service.go`, `apply.go`, `notify.go`, `outbox.go`, and
+  `itip_validate.go`: audit every remaining `DateTime(time.UTC)` and
+  `RecurrenceSet(time.UTC)` call for scheduling, display emails, and validation.
+- `internal/dav/sharing_data.go`: retain the invariant that projection does not
+  invalidate occurrence bounds, or add variant-specific indexing.
+- Enable applicable `19d.26` profiles only as their component, recurrence, and
+  expansion behavior is implemented and tested.
+
+### Phase 3: arbitrary embedded zones
+
+A separate design is required for custom `STANDARD`/`DAYLIGHT` observance
+transitions, historical rules, `TZURL`, and territory-specific Exchange
+behavior. It should reuse the same evaluator interface and index versioning
+rather than creating another filtering path.
+
+## 11. Performance and observability
+
+Floating/date and unknown-zone objects will intentionally be scanned more often
+because their bounds are `NULL`. Phase 1 accepts that cost for correctness and
+retains the component SQL prefilter and per-object work caps.
+
+Add low-cardinality metrics for unknown zones, incomplete evaluations, candidate
+counts, and evaluation duration. Do not use raw TZID values as metric labels.
+They are untrusted and can create unbounded cardinality or expose calendar data.
+
+If measurements show a problem, the next optimization is a **bounded** cache or
+zone-aware index keyed by object ETag plus canonical zone/rules version. An
+unbounded runtime timezone service or global TZID cache is not an acceptable
+solution.
+
+## 12. Verification and acceptance criteria
+
+### Unit and integration tests
+
+- Every value form and fallback precedence rule, including proof that explicit
+  UTC/TZID values ignore query and collection fallbacks.
+- Positive, negative, and seconds-based fixed offsets; fixed definitions that
+  disagree with their IANA/Windows alias.
+- Every generated Windows target loads from the vendored IANA ZIP; representative
+  `W. Europe Standard Time`, `Romance Standard Time`, `Eastern Standard Time`,
+  and `Pacific Standard Time` cases; old IANA aliases and unknown names.
+- IANA and Windows-alias recurrences across both DST transitions, including
+  `COUNT`, `UNTIL`, `RDATE`, `EXDATE`, moved overrides, and cancelled instances.
+- RFC gap/fold examples, nonexistent RRULE instances, and proof that invalid
+  occurrences do not consume `COUNT`.
+- Exact `DTEND`/`DUE` duration versus nominal `DURATION` days/weeks, plus DATE
+  and end-exclusive behavior across DST.
+- Unsupported recurrence forms and cap exhaustion return incomplete results,
+  never authoritative partial results.
+- Query XML with escaped data and CDATA, duplicate/malformed timezone elements,
+  query override, collection fallback, and UTC fallback.
+- Old/new/mismatched index versions, concurrent reindex/write behavior,
+  idempotent reindexing, and proof that old rows cannot be filtered out by stale
+  bounds.
+- Sharing projections use the projected data while retaining valid base bounds.
+
+### Conformance and client tests
+
+- Enable `19d.8-floating-time-filter-timezone` only after the exact href sets
+  pass. Keep `19d.26-time-range-component-matrix` excluded until its separate
+  work is complete.
+- Extend `docs/client-testing/fixtures/` and `docs/client-testing.md` with
+  floating agenda/day queries, all-day boundaries, a Berlin/New York DST series,
+  and Outlook/Exchange-style Windows zones. Record exact client and OS versions.
+- Exercise free/busy in phase 2; a filtering-only pass must not be treated as
+  evidence that availability is correct.
+
+### Build, generated data, and licensing
+
+- Run `make check-generated`, `go vet ./...`, and the full database-backed test
+  suite.
+- Build with `CGO_ENABLED=0` and run with host zoneinfo unavailable and with a
+  deliberately different `ZONEINFO` setting; results must be identical because
+  the resolver never consults host data.
+- Inspect the release archive for the Unicode, IANA, and Go license notices and
+  verify the generated header and XML notices survive regeneration.
+- Review binary size and query performance; record the expected IANA ZIP increase
+  and any increase in candidate scans.
+
+## 13. Implementation order
+
+The roadmap divides the work into ten packages with scope, dependencies, and
+acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
+[later work](roadmap.md#later-work-packages). The critical dependency chain is:
+
+1. Pin generated data and notices.
+2. Add wall-time and zone primitives.
+3. Add recurrence and duration evaluation.
+4. Version the index and convert every writer.
+5. Add safe backfill and the version-aware SQL prefilter.
+6. Connect `calendar-query` filtering.
+7. Pass `19d.8`, client tests, and the phase-1 release gate.
+
+Query-timezone parsing depends only on step 2 and can proceed in parallel with
+steps 3–5. Index writes, backfill, prefiltering, and filtering are separate
+review units but one release train; intermediate packages must not be released
+as a partial feature. Expansion/free/busy and arbitrary embedded zones remain
+phase 2 and phase 3 respectively.
+
+## 14. Risks and review triggers
+
+- **Alias approximation:** region or historical errors require territory hints
+  or full embedded-zone handling, not more hardcoded aliases.
+- **Recurrence adapter bugs:** `COUNT`, `UNTIL`, folds, and gaps are high-risk;
+  incomplete results must remain fail-open.
+- **Index version omitted during a rules update:** stale bounds can hide events;
+  the release checklist and version-mismatch tests are mandatory.
+- **Candidate-scan cost:** measure before optimizing; any cache must be bounded
+  and versioned.
+- **Unknown-zone fail-open:** extra results are preferable to silent loss but
+  remain a documented conformance limitation. Metrics should drive coverage
+  decisions using client fixtures, not raw production TZID collection.
+- **Scope creep:** arbitrary custom DST rules and the full `19d.26` matrix must
+  not be pulled into phase 1 without a new estimate and design review.
+
+## 15. Summary
+
+The chosen design is a **shared, explicitly bounded compatibility evaluator**:
+CLDR-generated Windows aliases, vendored IANA rules, exact fixed-offset zones,
+and query/collection fallback for floating/date values. It avoids a `go-ical`
+fork and new module dependencies, preserves static binaries, versions occurrence
+indexes for safe upgrades, and states honestly which custom zones remain
+unsupported. This provides substantial client benefit while keeping full
+`VTIMEZONE` engineering a separate, reviewable project.

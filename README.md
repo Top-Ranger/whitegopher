@@ -39,6 +39,7 @@ migrating from other servers (converters: [whitegopher-contrib](https://github.c
 | [docs/features.md](docs/features.md) | what works, and the known limits of each area |
 | [docs/data-format.md](docs/data-format.md) | the import/export data format, for writing converters from other servers and for GDPR exports |
 | [docs/client-testing.md](docs/client-testing.md) | checklist, test data and evidence template for real-client verification |
+| [docs/time-handling.md](docs/time-handling.md) | proposed architecture and implementation phases for floating-time and timezone handling |
 | [docs/roadmap.md](docs/roadmap.md) | what comes next |
 | [deploy/](deploy) | systemd unit, example config and env file, Caddy and nginx configs |
 

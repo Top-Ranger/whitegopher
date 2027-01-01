@@ -18,13 +18,138 @@ especially), and the results decide the order of everything below.
 
 ### Floating-time and `VTIMEZONE`-aware filtering
 
-Maybe sometime later, blocker is https://github.com/emersion/go-ical/issues/10
+The proposed architecture is in [time-handling.md](time-handling.md). The
+architecture and work packages are proposals; the new behavior is not
+implemented. The first phase covers floating `DATE` and `DATE-TIME` values, IANA
+zones, fixed-offset `VTIMEZONE` components, common Windows aliases, occurrence
+indexing, and `calendar-query` filtering, targeting `19d.8`.
 
 The query `timezone` element is currently ignored and floating times are
-matched as UTC. Implementing the deferred `19d.8` and `19d.26` behavior needs
-reliable timezone parsing and recurrence evaluation without giving up the
-static-binary deployment model or adding an unbounded runtime timezone
-service.
+matched as UTC. The chosen subset does not require forking `go-ical`;
+[go-ical issue #10](https://github.com/emersion/go-ical/issues/10) remains
+relevant to full embedded-zone support.
+
+#### Phase 1 work packages
+
+Packages 1–3 leave existing production call paths unchanged. Packages 4–7 can
+be separate pull requests but form **one release train**: do not release
+version-2 occurrence bounds or the new filtering until every writer, the
+backfill, the SQL prefilter, and the query path are integrated and package 8
+passes.
+
+**1. Pin and generate the timezone data**
+
+- Scope: add the pinned CLDR XML and Go IANA ZIP, source metadata and license
+  notices, offline generators, the generated Windows-alias map, and
+  `make generate` / `make check-generated` with a CI freshness check.
+- Depends on: nothing.
+- Done when: a clean checkout builds offline without running generation; the
+  generated Go file, ZIP and metadata are committed and reproducible; every
+  default Windows-alias target resolves against the vendored ZIP; and release
+  archives contain all required notices. Missing generated inputs must fail the
+  build, never select an empty map or host timezone data.
+
+**2. Implement wall-time values and zone resolution**
+
+- Scope: add `internal/icaltime` value forms, typed evaluation results,
+  fixed-offset/IANA/`X-LIC-LOCATION`/Windows resolution, the deterministic ZIP
+  loader, explicit DST gap/fold handling, and per-evaluator caches.
+- Depends on: package 1.
+- Done when: unit tests cover resolution precedence, query/collection/UTC
+  fallback inputs, `-000000`, unknown zones without UTC substitution, DATE
+  boundaries, and DST gaps/folds. Results are identical with different host
+  `ZONEINFO` settings; existing server paths still use their old code.
+
+**3. Implement recurrence, overrides, and durations**
+
+- Scope: adapt `rrule-go` to naive wall time and implement `COUNT`, `UNTIL`,
+  `RDATE`, `EXDATE`, recurrence identity, moved overrides, exact versus nominal
+  durations, and the existing work cap in the shared evaluator.
+- Depends on: package 2.
+- Done when: DST, fold/gap, `COUNT`/`UNTIL`, override and duration tests pass;
+  unsupported forms such as unimplemented `RDATE` PERIOD or
+  `RANGE=THISANDFUTURE` return an explicit incomplete result. Cap exhaustion
+  and unsupported forms never produce an authoritative partial result.
+
+**4. Version occurrence indexes and convert every writer**
+
+- Scope: add migration `0021_time_index_version.sql`, versioned store/object
+  metadata, shared-evaluator occurrence bounds, conservative `NULL` bounds, and
+  recurrence-ID validation. Convert PUT, COPY/MOVE, collection copy, import,
+  scheduling and sharing write paths.
+- Depends on: package 3.
+- Done when: old rows remain version 1; every new or copied row either has
+  bounds computed by the current evaluator or current-version `NULL` bounds;
+  no path copies old bounds into a row marked current; and migration plus write
+  path tests pass. This package is not a standalone feature release.
+
+**5. Backfill safely and version the SQL prefilter**
+
+- Scope: add the bounded, idempotent background reindexer with small batches
+  and compare-and-swap updates, and make `QueryObjects` treat every mismatched
+  index version as a candidate.
+- Depends on: package 4.
+- Done when: tests cover old/new/mismatched versions, concurrent writes,
+  repeated backfills and evaluation failures. Failures leave rows at their old
+  version, unevaluated rows are never marked current, and stale bounds cannot
+  hide a matching object.
+
+**6. Parse query and collection timezone context**
+
+- Scope: parse zero or one `calendar-query` `timezone` element, including
+  escaped XML and CDATA, and construct the query-over-collection-over-UTC
+  fallback once per report. Reuse the collection `calendar-timezone` parser.
+- Depends on: package 2; it can run in parallel with packages 3–5.
+- Done when: duplicate or structurally invalid query zones return `403` with
+  `<C:valid-calendar-data/>`, valid unsupported zones remain typed unknown
+  results, and tests prove explicit UTC and `TZID` values ignore fallbacks.
+
+**7. Connect the shared evaluator to `calendar-query`**
+
+- Scope: pass the evaluator through component, property and time-range matching
+  in `internal/dav/calfilter.go`; remove its direct UTC recurrence calls and
+  apply precise filtering after sharing projection and the SQL prefilter.
+- Depends on: packages 5 and 6.
+- Done when: fallback, fixed-offset, IANA, Windows-alias, floating/date and
+  recurrence href-set tests pass. Unknown, unsupported and incomplete
+  evaluations fail open, existing filter tests remain green, and no raw TZID is
+  added to metric labels.
+
+**8. Prove conformance and release phase 1**
+
+- Scope: enable only `19d.8-floating-time-filter-timezone`, add low-cardinality
+  operational metrics, exercise real clients, measure candidate scans and
+  binary size, and update feature, client-testing, architecture and roadmap
+  documentation with the exact support boundary.
+- Depends on: package 7.
+- Done when: `19d.8` passes with exact href sets and its CI exclusion is
+  removed while `19d.26` remains excluded; `make test`, targeted race tests and
+  static/host-independence builds pass; DAVx5, Apple, Thunderbird/Kontact,
+  Evolution and Outlook/Exchange-style fixtures have recorded results; and
+  documentation no longer describes phase 1 as merely proposed.
+
+#### Later work packages
+
+**9. Make expansion, free/busy and scheduling consistent (phase 2)**
+
+- Scope: convert `expand`, `limit-recurrence-set`, free/busy and the remaining
+  scheduling paths to the same evaluator; preserve per-user sharing variants.
+  Enable applicable `19d.26` profiles only as their behavior lands.
+- Depends on: package 8.
+- Done when: filtering, expansion and availability agree across DST and
+  floating/date cases; incomplete expansion returns original data; and each
+  newly enabled conformance profile has passing tests. This is not implicitly
+  included in the phase-1 release.
+
+**10. Evaluate arbitrary embedded zones and the full time-range matrix (phase 3)**
+
+- Scope: design custom `STANDARD`/`DAYLIGHT` observance transitions, historical
+  rules, `TZURL`, territory-specific Exchange behavior and the remaining
+  `19d.26` component/property/recurrence cases.
+- Depends on: package 9 and a separate architecture review.
+- Done when: a new design, compatibility matrix and estimate are approved
+  before implementation. Do not pull this scope into phase 1 or claim full
+  `VTIMEZONE` support from Windows aliases alone.
 
 ## Not planned
 
