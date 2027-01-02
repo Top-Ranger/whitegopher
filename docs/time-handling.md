@@ -3,14 +3,17 @@
 **Current status:** the shared evaluator described here is implemented in
 filtering, occurrence indexing, expansion, recurrence/period limiting,
 free/busy, and scheduling. **WP10.3 (zone API and observance parser), WP10.4
-(lazy transition engine), WP10.5 (consumer/index integration), and WP10.6
-(TZURL/Exchange hardening) are implemented**: embedded `VTIMEZONE` observances
+(lazy transition engine), WP10.5 (consumer/index integration), WP10.6
+(TZURL/Exchange hardening), WP10.1 (component/property matrix), and WP10.2
+(recurrence matrix, strict expansion, limiting, and `THISANDFUTURE`) are
+implemented**: embedded `VTIMEZONE` observances
 are parsed and evaluated through an internal `Zone` interface with a lazy,
 prefix-deterministic onset cache, embedded definitions take precedence over
-IANA/Windows names, `TZURL` is preserved but never dereferenced, and the
+IANA/Windows names, `TZURL` is preserved but never dereferenced, the RFC 4791
+§9.9 component/property/recurrence predicates are authoritative, and the
 occurrence index version is 3 with MariaDB backfill evidence. Real-client
-verification remains open. The other WP10 packages (WP10.0, WP10.1, WP10.2,
-WP10.7) are **after that maybe**.
+verification remains open. WP10.0 (the external caldavtest fixture correction,
+handled separately) and WP10.7 (final full-matrix conformance) remain open.
 
 This document describes current behavior and the reasons for the design. It is
 not an implementation roadmap. The selected zones-only slice, deferred matrix
@@ -249,8 +252,9 @@ policy, and metrics.
   `(start <= date-time) AND (end > date-time)` for raw values and, when the
   literal property is absent, the effective DTEND of a VEVENT or DUE of a
   VTODO derived from DTSTART+DURATION. An absent property with no effective
-  value is authoritatively false. Per-instance property matching over
-  recurrence sets remains WP10.2 scope.
+  value is authoritatively false. For the recurrence-timing properties
+  DTSTART, DTEND, and DUE on a component that belongs to a recurrence series,
+  the effective value of every instance is tested (WP10.2, see section 2.8).
 - **Fail-open policy is unchanged**: unknown-zone, unsupported,
   limit-exceeded, zone-coverage, and error results fail open; invalid-value
   and authoritative non-matches do not. The SQL candidate prefilter remains
@@ -264,6 +268,47 @@ Focused tests mirror every non-recurrence matrix profile at the filter level
 (`internal/icaltime/match_test.go`), and the REPORT level including SQL
 prefilter interaction (`internal/dav/time_range_matrix_report_test.go`).
 The external `19d.26` checkpoint is run separately against caldavtest.
+
+### 2.8 Recurrence matrix, strict expansion, and limiting (WP10.2)
+
+Recurrence sets are evaluated as one object: the master and its same-UID
+overrides in a single calendar object resource (RFC 4791 section 4.1).
+Focused tests mirror every recurrence matrix profile at the filter,
+predicate, expansion, and limiting levels
+(`internal/dav/time_range_recurrence_matrix_test.go`,
+`internal/icaltime/match_recurrence_test.go`,
+`internal/icaltime/range_test.go`).
+
+- **Per-instance property matching.** For DTSTART, DTEND, and DUE on a
+  series member, `Evaluator.MatchProperty` tests the effective value of every
+  recurrence instance rather than the master's literal property. Instance
+  ends come from each instance's own source component, including master
+  timing inheritance; a moved-away original slot defines no instance.
+- **Typed instance and impact predicates.** `Evaluator.MatchInstances`
+  returns the instance list satisfying the component row, including
+  override-sourced instances. `Evaluator.MatchOriginalOccurrence` tests an
+  override's pre-override scheduled span against the master's row, and
+  `Evaluator.MatchRangeImpact` tests a `RANGE=THISANDFUTURE` override through
+  every affected instance's original and shifted span.
+- **`RANGE=THISANDFUTURE` (RFC 5545 3.8.4.4).** A single well-formed range
+  override per series reschedules every later master-sourced identity by the
+  exact instant difference between the override's DTSTART and its identity's
+  original start; affected instances inherit the override's timing when it
+  defines one. Recurrence identities stay original, earlier instances and
+  separate later override components are not altered, and window stop uses
+  shifted starts. Gap identities resolve with the pre-transition offset and
+  fold identities with the earliest instant when the shift is computed.
+  Multiple range overrides in one series, cancelled range overrides, range
+  overrides without DTSTART, and RECURRENCE-ID/DTSTART form or zone
+  mismatches remain typed unsupported or invalid-value and fail open.
+- **Strict expansion and limiting** follow RFC 4791 sections 9.6.5 and 9.6.6
+  as described in sections 7.1 and 7.2. Unsupported complex range forms stay
+  incomplete and retained rather than silently misexpanded.
+- **Index bounds.** Objects containing a range override receive `NULL`
+  occurrence bounds because the shift can move affected instances outside
+  every original span. The occurrence-index version stays 3: range overrides
+  were rejected at PUT validation before WP10.2, so no existing row carries
+  computed bounds for them.
 
 ## 3. Component architecture
 
@@ -344,7 +389,12 @@ not used for zoned values. The shared evaluator:
 5. Applies same-object overrides by UID, component, and recurrence identity.
    Moved and cancelled overrides suppress their original instances; orphan
    overrides remain independent instances.
-6. Stops at the recurrence work limit, currently 10,000. Date-list and override
+6. Applies a single `RANGE=THISANDFUTURE` override (WP10.2): later
+   master-sourced identities shift by the exact instant difference between
+   the override's DTSTART and its identity's original start and inherit the
+   override's timing when it defines one. Identities, earlier instances, and
+   separate later overrides are unchanged.
+7. Stops at the recurrence work limit, currently 10,000. Date-list and override
    collection also have 10,000-entry limits. Partial results are not
    authoritative when the result is incomplete.
 
@@ -357,9 +407,12 @@ RDATE, membership in its recurrence set. A master with neither property does
 not constrain an attached override's recurrence ID; this preserves accepted
 scheduling behavior while retaining checks for actual recurrence rules.
 
-Explicit unsupported forms include RDATE PERIOD values,
-`RANGE=THISANDFUTURE`, and recurrence rules on an override. They return
-`StatusUnsupported`; they do not receive approximate authoritative behavior.
+Explicit unsupported forms include RDATE PERIOD values, recurrence rules on
+an override, and complex range forms: multiple `RANGE=THISANDFUTURE`
+overrides in one series, a cancelled range override, or a range override
+without DTSTART. A single well-formed range override is supported (WP10.2).
+Unsupported forms return `StatusUnsupported`; they do not receive approximate
+authoritative behavior.
 
 ### 4.3 Ends and durations
 
@@ -449,10 +502,15 @@ Bounds must never exclude a possible match.
 | No bounded occurrences | `NULL` | `NULL` |
 | Floating DATE-TIME or DATE | `NULL` | `NULL` |
 | Unknown, unsupported, unbounded, cap-limited, or otherwise incomplete evaluation | `NULL` | `NULL` |
+| Objects with a `RANGE=THISANDFUTURE` override | `NULL` | `NULL` |
 | VFREEBUSY | `NULL` | `NULL` |
 
 The current implementation takes the conservative `NULL`/`NULL` branch for an
-incomplete aggregate rather than publishing partial bounds. Its temporal
+incomplete aggregate rather than publishing partial bounds. Range-overridden
+objects take the same branch because the shift can move affected instances
+outside every original span; the index version stays 3 because range
+overrides were rejected at PUT validation before WP10.2, so no existing row
+carries computed bounds for them. Its temporal
 pre-scan also prevents an unresolvable indexed RECURRENCE-ID, RDATE, or EXDATE
 from leaving misleading authoritative bounds. Floating/date rows remain
 unindexed even when a collection fallback exists because a later query can
@@ -501,31 +559,43 @@ the base-object prefilter.
 ### 7.1 Current expansion output
 
 Recurring VEVENT, VTODO, and VJOURNAL components use shared occurrence
-evaluation. Generated instances omit recurrence properties and currently carry
-a RECURRENCE-ID, including the initial generated instance. Moved overrides
-appear at their current time with their original recurrence identity.
+evaluation. Strict expansion (RFC 4791 section 9.6.5, WP10.2) emits every
+instance that satisfies the same RFC 4791 section 9.9 component predicate used
+by time-range filters, as its own component:
 
-- UTC and zone-referenced DATE-TIME values become UTC.
-- Floating DATE-TIME values retain their floating form.
-- DATE values remain DATE values with calendar-date ends.
-- Nominal floating/DATE DURATION properties can be preserved; zone-referenced
-  nominal durations use resolved ends so UTC conversion does not change their
-  meaning.
-- Nonrecurring/pass-through components can retain their original form, and
-  VTIMEZONE components remain when those output components still reference them.
+- RRULE, RDATE, EXRULE, and EXDATE are removed from expanded instances.
+- UTC, zoned, and floating DATE-TIME values become UTC DATE-TIME values;
+  floating values resolve through the selected query/collection fallback
+  first. DATE values remain DATE values with calendar-date ends.
+- No TZID parameters or VTIMEZONE components remain; any remaining
+  zone-referenced values, including nested VALARM triggers, are converted to
+  UTC.
+- Only non-initial instances carry a RECURRENCE-ID, holding their original
+  recurrence identity; the initial master instance omits it. Moved overrides
+  appear at their current time with their original identity.
+- VTODO instances emit DUE when the instance source or series master defines
+  DUE or DURATION, and DTEND otherwise.
+- Nonrecurring components outside the expand window are dropped; components
+  whose row matches without defining instances (a VTODO with no temporal
+  properties) are retained unchanged.
 - Any incomplete required evaluation returns the original object bytes rather
   than synthesized partial output.
 
-The deferred WP10.2/WP10.7 matrix proposal would change these output rules.
-That proposal is **after that maybe** and is not part of the selected zones-only
-slice or current behavior.
+These output rules changed the WP9 behavior and its tests in WP10.2; the
+change is client-visible and recorded in the WP10.2 pull request.
 
 ### 7.2 Current limiting
 
-`limit-recurrence-set` retains masters and overrides whose current **or
-original** scheduled time overlaps the window. Incomplete evaluations retain
-the affected entries. `limit-freebusy-set` evaluates FREEBUSY periods with the
-same zone and duration rules and retains periods whose evaluation is
+`limit-recurrence-set` retains the master always and every override whose
+current **or original** scheduled time impacts the window under the same
+RFC 4791 section 9.9 predicates used by filters (RFC 4791 section 9.6.6). A
+`RANGE=THISANDFUTURE` override is retained when any affected instance impacts
+the window by its original or shifted time, and it keeps its original
+component form and RANGE parameter. Incomplete evaluations retain the
+affected entries; unsupported complex range forms such as multiple range
+overrides are retained rather than silently misexpanded.
+`limit-freebusy-set` evaluates FREEBUSY periods with the same zone and
+duration rules and retains periods whose evaluation is
 incomplete. Limiting preserves the original component forms rather than applying
 expansion's output conversion.
 
@@ -557,18 +627,21 @@ implemented. The current code has these explicit boundaries:
 | Area | Current code behavior |
 |---|---|
 | Arbitrary embedded zones | **Implemented in WP10.3/WP10.4.** STANDARD/DAYLIGHT observance transitions are evaluated through the `Zone` interface with DTSTART, RRULE (supported subset), and RDATE onsets via a lazy, prefix-deterministic transition cache with per-zone and per-evaluator work caps. Embedded definitions take precedence over IANA/Windows names. |
-| Component time-range matrix | Generic occurrence-span overlap is used instead of every component-specific RFC 4791 §9.9 predicate. The confirmed `vtodo-start-duration/start-at-end` case fails because the VTODO effective-DUE boundary is inclusive. |
-| Property time ranges | Filters resolve literal properties. Effective DTEND/DUE from DURATION and recurrence-wide effective-property matching are not implemented. |
-| VFREEBUSY component filtering | The filter evaluates FREEBUSY periods. It does not implement the RFC priority for DTSTART+DTEND when both are present. |
-| VALARM filtering | Authoritative absolute/relative/repeating trigger evaluation is not implemented; unsupported evaluation can fail open. |
-| Special VTODO/VJOURNAL rows | CREATED/COMPLETED combinations, no-temporal VTODO, and no-DTSTART VJOURNAL do not all have authoritative component-table predicates; fail-open can produce extra matches. |
-| Recurrence forms | RDATE PERIOD, `RANGE=THISANDFUTURE`, and recurrence rules on overrides remain unsupported. |
+| Component time-range matrix | **Implemented in WP10.1/WP10.2.** Every RFC 4791 §9.9 component row (VEVENT, VTODO with its inclusive boundaries, VJOURNAL, VFREEBUSY) and the recurrence profiles are evaluated authoritatively; see sections 2.7 and 2.8. |
+| Property time ranges | **Implemented in WP10.1/WP10.2.** Literal values, effective DTEND/DUE from DTSTART+DURATION, and per-instance DTSTART/DTEND/DUE matching across recurrence sets; absent properties remain absent. |
+| VFREEBUSY component filtering | **Implemented in WP10.1.** DTSTART+DTEND priority with the inclusive DTEND boundary; otherwise FREEBUSY periods, with DURATION ignored. |
+| VALARM filtering | **Implemented in WP10.1.** Authoritative absolute, START/END-relative, and bounded REPEAT trigger evaluation. |
+| Special VTODO/VJOURNAL rows | **Implemented in WP10.1.** CREATED/COMPLETED combinations, the always-true no-temporal VTODO row, and authoritative no-DTSTART VJOURNAL false. |
+| Recurrence forms | RDATE PERIOD and recurrence rules on overrides remain unsupported. A single `RANGE=THISANDFUTURE` override per series is **implemented in WP10.2** (instant-difference shift, timing inheritance, original identities); multiple, cancelled, or DTSTART-less range overrides remain typed unsupported and fail open. |
 | Split recurrence resources | Masters and overrides are evaluated within one object. Collection-wide UID uniqueness rejects splitting the same recurrence set across resources, consistent with RFC 4791 §4.1. |
 
-`19d.26-time-range-component-matrix` therefore remains excluded. Its detailed
-profile matrix and the external fixture conflict are recorded in the phase-3
-proposal. The full matrix is deferred under **after that maybe**; later profiles
-must not be inferred from the first failure.
+The server-side predicates for every `19d.26` profile are implemented
+(WP10.1/WP10.2) with focused tests, but `19d.26-time-range-component-matrix`
+remains excluded from CI until the external caldavtest recurrence-fixture
+correction (WP10.0, handled separately) lands and the complete checkpoint is
+run under WP10.7. Its detailed profile matrix and the external fixture
+conflict are recorded in the phase-3 proposal. Later profiles must not be
+inferred from the first failure.
 
 ### Current evidence
 
@@ -619,11 +692,10 @@ an acceptable substitute for correct invalidation.
   prioritize coverage, not raw production TZID collection.
 - **Candidate-scan cost:** measure before optimizing and preserve deterministic
   invalidation in any cache.
-- **Scope confusion:** WP10.3-WP10.6 are implemented; the deferred WP10.0,
-  WP10.1, WP10.2, and WP10.7 matrix packages remain **after that maybe** and
+- **Scope confusion:** WP10.3-WP10.6, WP10.1, and WP10.2 are implemented;
+  WP10.0 (the external caldavtest fixture correction, handled separately) and
+  WP10.7 (final full-matrix conformance and release evidence) remain open and
   must not be documented as current behavior.
-  Its index-version and arbitrary-zone changes must not be documented as
-  implemented; strict expansion and the full matrix remain deferred.
 
 ## 11. Selected phase-3 scope
 
@@ -631,7 +703,9 @@ an acceptable substitute for correct invalidation.
 selected observance-transition engine, targeted verification, deferred
 compatibility matrix, work packages, and estimate. The user selected
 **WP10.3-WP10.6 plus targeted verification** for the roadmap after the WP8
-real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are **after that maybe**.
+real-client gate, with WP10.0, WP10.1, WP10.2, and WP10.7 deferred under
+**after that maybe** at that gate; WP10.1 and WP10.2 were approved and
+implemented later, as recorded below and in the phase-3 decision record.
 
 **WP10.3 (zone API and observance parser), WP10.4 (lazy transition engine),
 WP10.5 (consumer/index integration), and WP10.6 (TZURL/Exchange hardening) are
@@ -641,8 +715,10 @@ status, index version 3, the lazy prefix-deterministic transition cache with
 sticky exhaustion and per-zone/per-evaluator work caps, per-consumer
 integration with MariaDB backfill evidence, no-network TZURL handling, and
 territory-divergent Exchange fixtures are current behavior. The selected
-zones-only slice (WP10.3-WP10.6) is complete; the deferred matrix packages
-(WP10.0, WP10.1, WP10.2, WP10.7) remain **after that maybe**.
+zones-only slice (WP10.3-WP10.6) is complete.
 
-The expansion behavior in section 7.1 is unchanged; strict expansion output
-remains deferred under WP10.2.
+**WP10.1 (component/property matrix) and WP10.2 (recurrence matrix, strict
+expansion, limiting, and `THISANDFUTURE`) are implemented** as described in
+sections 2.7, 2.8, 7.1, and 7.2. WP10.0 (the external caldavtest recurrence
+fixture correction) is handled separately from this repository, and WP10.7
+(final full-matrix conformance and release evidence) remains open.

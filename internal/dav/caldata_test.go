@@ -54,10 +54,11 @@ func TestPartialCalendarDataAndExpand(t *testing.T) {
 		"RECURRENCE-ID:20260324T100000Z", "DTSTART:20260324T100000Z", "DTEND:20260324T110000Z", "SUMMARY:Weekly (moved)", "SUMMARY:Weekly\r\n")
 	lacks(t, exp, "RRULE", "20260310", "20260331")
 
-	// expand together with partial retrieval.
+	// expand together with partial retrieval: the window contains only the
+	// initial instance, which carries no RECURRENCE-ID (RFC 4791 9.6.5).
 	both := reportData(t, a, path, `<c:comp name="VCALENDAR"><c:comp name="VEVENT"><c:prop name="DTSTART"/><c:prop name="RECURRENCE-ID"/></c:comp></c:comp><c:expand start="20260301T000000Z" end="20260312T000000Z"/>`)
-	has(t, both, "RECURRENCE-ID:20260310T100000Z", "DTSTART:20260310T100000Z")
-	lacks(t, both, "SUMMARY", "VERSION")
+	has(t, both, "DTSTART:20260310T100000Z")
+	lacks(t, both, "SUMMARY", "VERSION", "RECURRENCE-ID")
 
 	// limit-recurrence-set keeps the master and only overlapping overrides.
 	lim := reportData(t, a, path, `<c:limit-recurrence-set start="20260323T000000Z" end="20260331T000000Z"/>`)

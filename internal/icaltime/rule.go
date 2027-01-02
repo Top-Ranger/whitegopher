@@ -177,11 +177,8 @@ func ParseExceptionDates(properties []ical.Prop) ([]WallTime, error) {
 func validateRecurrenceRange(component *ical.Component) error {
 	for _, property := range component.Props.Values(ical.PropRecurrenceID) {
 		value := property.Params.Get(ical.ParamRange)
-		if value == "" {
+		if value == "" || strings.EqualFold(value, "THISANDFUTURE") {
 			continue
-		}
-		if strings.EqualFold(value, "THISANDFUTURE") {
-			return statusErrorf(StatusUnsupported, "RANGE=THISANDFUTURE is not implemented")
 		}
 		return invalidValuef("unsupported RECURRENCE-ID RANGE %q", value)
 	}
