@@ -26,19 +26,21 @@ in [timezone-results.md](client-testing/timezone-results.md).
 
 ## Phase 3: embedded zones first, full matrix after that maybe
 
-**Roadmap scope selected; WP10.3, WP10.4, and WP10.5 are implemented.** The
-real-client gate above remains first, and its findings can reorder this plan.
+**Roadmap scope selected; WP10.3, WP10.4, WP10.5, and WP10.6 are implemented
+— the zones-only slice is complete.** The real-client gate above remains
+first, and its findings can reorder this plan.
 
-### Next WP10 slice
+### WP10 zones-only slice (complete)
 
-**WP10.6 plus targeted verification** is the selected next slice. WP10.3 (zone
-API and observance parser), WP10.4 (lazy transition engine), and WP10.5
-(consumer/index integration) are implemented: the `Zone` interface, observance
-parser, onset generation, fixed/IANA/embedded adapters, embedded-definition
-precedence, `zone-coverage` status, occurrence-index version 3 with MariaDB
-backfill evidence, and the lazy prefix-deterministic onset cache with sticky
-exhaustion and per-zone/per-evaluator work caps are current behavior. All
-seven recommendation tests in `zone_recommendations_test.go` pass.
+WP10.3 (zone API and observance parser), WP10.4 (lazy transition engine),
+WP10.5 (consumer/index integration), and WP10.6 (TZURL/Exchange hardening)
+are implemented: the `Zone` interface, observance parser, onset generation,
+fixed/IANA/embedded adapters, embedded-definition precedence, `zone-coverage`
+status, occurrence-index version 3 with MariaDB backfill evidence, the lazy
+prefix-deterministic onset cache with sticky exhaustion and per-zone/per-
+evaluator work caps, no-network TZURL handling, and territory-divergent
+Exchange fixtures are current behavior. All seven recommendation tests in
+`zone_recommendations_test.go` pass.
 
 - **WP10.3:** zone API and observance parser. **Done.**
 - **WP10.4:** lazy historical/open-ended transition engine, folds/gaps,
@@ -47,9 +49,9 @@ seven recommendation tests in `zone_recommendations_test.go` pass.
 - **WP10.5:** query, index/backfill, existing expansion, free/busy, scheduling,
   and sharing integration; occurrence-index version 3 with MariaDB backfill,
   version-mismatch candidacy, and concurrent-writer evidence. **Done.**
-- **WP10.6:** no-network `TZURL`, territory-divergent Exchange fixtures,
-  metrics, and documentation (the `zone-coverage` metrics label was added in
-  WP10.4).
+- **WP10.6:** no-network `TZURL` across PUT/REPORT/indexing/expansion/free-busy/
+  scheduling, territory-divergent Exchange fixtures, metrics, and
+  documentation. **Done.**
 
 Targeted verification means focused tests for every selected zone behavior and
 every affected consumer, MariaDB index-backfill evidence, offline/static and
