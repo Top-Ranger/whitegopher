@@ -3,13 +3,14 @@
 **Current status:** the shared evaluator described here is implemented in
 filtering, occurrence indexing, expansion, recurrence/period limiting,
 free/busy, and scheduling. **WP10.3 (zone API and observance parser), WP10.4
-(lazy transition engine), and WP10.5 (consumer/index integration) are
-implemented**: embedded `VTIMEZONE` observances are parsed and evaluated
-through an internal `Zone` interface with a lazy, prefix-deterministic onset
-cache, embedded definitions take precedence over IANA/Windows names, and the
-occurrence index version is 3 with MariaDB backfill evidence. WP10.6
-(TZURL/Exchange hardening) remains selected for the roadmap. Real-client
-verification remains open. The other WP10 packages are **after that maybe**.
+(lazy transition engine), WP10.5 (consumer/index integration), and WP10.6
+(TZURL/Exchange hardening) are implemented**: embedded `VTIMEZONE` observances
+are parsed and evaluated through an internal `Zone` interface with a lazy,
+prefix-deterministic onset cache, embedded definitions take precedence over
+IANA/Windows names, `TZURL` is preserved but never dereferenced, and the
+occurrence index version is 3 with MariaDB backfill evidence. Real-client
+verification remains open. The other WP10 packages (WP10.0, WP10.1, WP10.2,
+WP10.7) are **after that maybe**.
 
 This document describes current behavior and the reasons for the design. It is
 not an implementation roadmap. The selected zones-only slice, deferred matrix
@@ -175,6 +176,29 @@ the DAV filter:
 - **Sharing** (`internal/sharing`): per-user projection strips only
   TRANSP/VALARM data and preserves the embedded VTIMEZONE and time fields, so
   projected objects evaluate to the same instants and bounds.
+
+### 2.6 TZURL and Exchange hardening (WP10.6)
+
+- **TZURL is preserved but never dereferenced.** A `TZURL` property on a
+  `VTIMEZONE` is retained as data and ignored during PUT, REPORT, indexing,
+  expansion, limiting, free/busy, and scheduling. Evaluation always uses the
+  embedded observances that accompany the URL; the URL neither overrides them
+  nor triggers a fetch. This is deliberate: automatic retrieval would make
+  results depend on a remote server and create an SSRF surface, so updating a
+  definition remains an explicit client/user operation. This is a documented
+  deviation from clients that expect automatic `TZURL` refresh, not a claim of
+  retrieval support. Loopback-sensitive tests (`internal/icaltime/zone_tzurl_test.go`,
+  `internal/dav/timezone_tzurl_test.go`, `internal/sched/time_handling_test.go`)
+  prove zero network requests across every operation.
+- **Embedded Exchange observances beat Windows aliases.** An Exchange-style
+  Windows TZID whose embedded rules diverge from the generated CLDR
+  `territory="001"` default mapping is evaluated from its embedded rules,
+  including territory-specific historical offsets. A bare Windows TZID with no
+  embedded definition keeps the documented CLDR default approximation; no
+  hardcoded country mappings are added. Tests:
+  `TestExchangeEmbeddedZonePrecedesCLDRAlias`,
+  `TestExchangeEmbeddedHistoricalRulesDiverseFromAlias`, and
+  `TestExchangeDivergentZoneServerQuery`.
 
 ## 3. Component architecture
 
@@ -494,9 +518,15 @@ per-object work caps limit the cost, but candidate scans are an accepted
 correctness trade-off.
 
 Process-local metrics cover query reports, SQL candidates, unknown-zone and
-incomplete evaluations, and evaluation duration. Labels have fixed cardinality:
-no raw TZID, collection, object, or user name is exported, and unrecognized
-incomplete-status keys are discarded by the exposition allowlist.
+incomplete evaluations, and evaluation duration. Incomplete evaluations are
+exported under a fixed set of status labels — `unsupported`, `limit-exceeded`,
+`invalid-value`, `zone-coverage`, and `error` — maintained in
+`internal/obs`'s exposition allowlist. Labels have fixed cardinality: no raw
+TZID, collection, object, or user name is exported, and unrecognized
+incomplete-status keys are discarded by the allowlist. Embedded-zone
+evaluations feed the same counters: an unresolvable embedded reference counts
+as unknown-zone, while unsupported rules, exhausted caps, coverage gaps, and
+conflicting onsets count under their respective incomplete labels.
 
 Measure before optimizing. Any future cache or zone-aware index must be bounded
 and versioned; an unbounded global TZID cache or runtime timezone service is not
@@ -516,7 +546,9 @@ an acceptable substitute for correct invalidation.
   prioritize coverage, not raw production TZID collection.
 - **Candidate-scan cost:** measure before optimizing and preserve deterministic
   invalidation in any cache.
-- **Scope confusion:** WP10.3-WP10.6 is selected future work, not current code.
+- **Scope confusion:** WP10.3-WP10.6 are implemented; the deferred WP10.0,
+  WP10.1, WP10.2, and WP10.7 matrix packages remain **after that maybe** and
+  must not be documented as current behavior.
   Its index-version and arbitrary-zone changes must not be documented as
   implemented; strict expansion and the full matrix remain deferred.
 
@@ -529,14 +561,15 @@ compatibility matrix, work packages, and estimate. The user selected
 real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are **after that maybe**.
 
 **WP10.3 (zone API and observance parser), WP10.4 (lazy transition engine),
-and WP10.5 (consumer/index integration) are implemented.** The `Zone`
-interface, observance parser, onset generation, fixed/IANA/embedded adapters,
-embedded-definition precedence, `zone-coverage` status, index version 3, the
-lazy prefix-deterministic transition cache with sticky exhaustion and
-per-zone/per-evaluator work caps, and per-consumer integration with MariaDB
-backfill evidence are current behavior. WP10.6 (no-network TZURL tests,
-territory-divergent Exchange fixtures, remaining metrics and documentation)
-remains.
+WP10.5 (consumer/index integration), and WP10.6 (TZURL/Exchange hardening) are
+implemented.** The `Zone` interface, observance parser, onset generation,
+fixed/IANA/embedded adapters, embedded-definition precedence, `zone-coverage`
+status, index version 3, the lazy prefix-deterministic transition cache with
+sticky exhaustion and per-zone/per-evaluator work caps, per-consumer
+integration with MariaDB backfill evidence, no-network TZURL handling, and
+territory-divergent Exchange fixtures are current behavior. The selected
+zones-only slice (WP10.3-WP10.6) is complete; the deferred matrix packages
+(WP10.0, WP10.1, WP10.2, WP10.7) remain **after that maybe**.
 
 The expansion behavior in section 7.1 is unchanged; strict expansion output
 remains deferred under WP10.2.

@@ -1,7 +1,10 @@
 package sched
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,5 +274,71 @@ func TestOutboxDateTimeUsesMessageZone(t *testing.T) {
 	want := time.Date(2026, 7, 1, 6, 30, 0, 0, time.UTC)
 	if !got.Equal(want) {
 		t.Fatalf("dateTime = %s, expected %s", got, want)
+	}
+}
+
+// TestSchedulingTZURLNotDereferenced proves WP10.6 §5.5 for the scheduling
+// paths: outbox dateTime resolution, notification whenText rendering, and the
+// occurrence evaluation used for overrides all resolve through a TZURL-carrying
+// zone's embedded rules without any network request.
+func TestSchedulingTZURLNotDereferenced(t *testing.T) {
+	var requests atomic.Int32
+	loopback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/TZURL\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+1200\r\nTZOFFSETTO:+1200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"))
+	}))
+	defer loopback.Close()
+
+	cal := mustCal(t,
+		"BEGIN:VTIMEZONE",
+		"TZID:Custom/TZURL",
+		"TZURL:"+loopback.URL,
+		"BEGIN:DAYLIGHT",
+		"DTSTART:20000312T020000",
+		"TZOFFSETFROM:-0500",
+		"TZOFFSETTO:-0400",
+		"RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+		"END:DAYLIGHT",
+		"BEGIN:STANDARD",
+		"DTSTART:20001105T020000",
+		"TZOFFSETFROM:-0400",
+		"TZOFFSETTO:-0500",
+		"RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+		"END:STANDARD",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"UID:tzurl",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/TZURL:20260701T120000",
+		"DTEND;TZID=Custom/TZURL:20260701T130000",
+		"RRULE:FREQ=DAILY;COUNT=2",
+		"END:VEVENT",
+	)
+	evaluator := schedulingEvaluator(t, cal, nil)
+	event := schedulable(cal)[0]
+
+	// Outbox dateTime resolution uses the embedded July offset -0400.
+	got, err := dateTime(event, ical.PropDateTimeStart, evaluator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 7, 1, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("dateTime = %s, expected %s (embedded rules, not the URL)", got, want)
+	}
+
+	// Notification whenText rendering resolves through the same evaluator.
+	text := whenText(event, evaluator)
+	if !strings.Contains(text, "12:00") {
+		t.Fatalf("whenText did not render the embedded local time: %q", text)
+	}
+
+	// Occurrence evaluation (used for override handling) expands via embedded rules.
+	result := evaluator.Occurrences(event, icaltime.Window{})
+	if !result.Complete() || len(result.Instances) != 2 {
+		t.Fatalf("occurrences = %v/%d, want complete/2", result.Status, len(result.Instances))
+	}
+
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("TZURL received %d requests across scheduling operations, expected none", got)
 	}
 }

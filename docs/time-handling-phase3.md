@@ -1,10 +1,10 @@
 # Phase 3 time handling: embedded zones and the full time-range matrix
 
 **Status: WP10.3 (zone API and observance parser), WP10.4 (lazy transition
-engine), and WP10.5 (consumer/index integration) are implemented. WP10.6 plus
-targeted verification remains selected for the roadmap after the WP8
-real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are deferred under
-“after that maybe”.**
+engine), WP10.5 (consumer/index integration), and WP10.6 (TZURL/Exchange
+hardening) are implemented — the selected zones-only slice is complete.
+WP10.0, WP10.1, WP10.2, and WP10.7 are deferred under “after that maybe”.
+The WP8 real-client gate remains open.**
 
 This document records the original proposal, the subsequent server comparison,
 and the narrower roadmap selection. It does not record implemented behavior or
