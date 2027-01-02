@@ -49,7 +49,7 @@ type CalendarQueryStats struct {
 	Duration     time.Duration
 }
 
-var calendarQueryIncompleteStatuses = []string{"unsupported", "limit-exceeded", "invalid-value", "error"}
+var calendarQueryIncompleteStatuses = []string{"unsupported", "limit-exceeded", "invalid-value", "zone-coverage", "error"}
 
 // Metrics aggregates HTTP request statistics.
 type Metrics struct {

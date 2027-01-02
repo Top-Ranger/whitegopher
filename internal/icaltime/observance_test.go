@@ -175,17 +175,14 @@ func TestObservanceOnsetsConflictingDefinitions(t *testing.T) {
 	obsA := testObservance(t, ical.CompTimezoneStandard, "20200101T000000", "+0100", "+0100")
 	obsB := testObservance(t, ical.CompTimezoneStandard, "20200101T000000", "+0100", "+0200")
 	zone.Children = []*ical.Component{obsA, obsB}
-	_, err := parseEmbeddedZone(zone, "Custom/Conflict")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Parsing succeeds; the conflict surfaces at onset load time.
+	// Parsing succeeds; the conflict surfaces when the onset is generated.
 	ez, err := parseEmbeddedZone(zone, "Custom/Conflict")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ez.loadOnsets(); StatusOf(err) != StatusInvalidValue {
-		t.Fatalf("loadOnsets status = %s, expected invalid-value (error %v)", StatusOf(err), err)
+	instant := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	if _, err := ez.OffsetAt(instant); StatusOf(err) != StatusInvalidValue {
+		t.Fatalf("OffsetAt status = %s, expected invalid-value (error %v)", StatusOf(err), err)
 	}
 }
 

@@ -152,27 +152,32 @@ func (d *observanceDefinition) onsetUTC(local WallTime) time.Time {
 	return naive.Add(-time.Duration(d.offsetFrom) * time.Second).UTC()
 }
 
+// makeOnset builds the transition onset for a local onset time of this
+// observance.
+func (d *observanceDefinition) makeOnset(local WallTime) onset {
+	return onset{
+		utc:        d.onsetUTC(local),
+		offsetFrom: d.offsetFrom,
+		offsetTo:   d.offsetTo,
+		tzname:     d.tzname,
+		kind:       d.kind,
+	}
+}
+
 // onsets generates all transition onsets for this observance: DTSTART plus
 // the union of RRULE and RDATE onsets, sorted and deduplicated. It returns an
 // error when the work cap is exceeded or a rule is unsupported.
 func (d *observanceDefinition) onsets(limit int) ([]onset, error) {
 	seen := make(map[time.Time]onset)
 	add := func(local WallTime) error {
-		utc := d.onsetUTC(local)
-		o := onset{
-			utc:        utc,
-			offsetFrom: d.offsetFrom,
-			offsetTo:   d.offsetTo,
-			tzname:     d.tzname,
-			kind:       d.kind,
-		}
-		if existing, ok := seen[utc]; ok {
+		o := d.makeOnset(local)
+		if existing, ok := seen[o.utc]; ok {
 			if existing.offsetFrom != o.offsetFrom || existing.offsetTo != o.offsetTo {
-				return invalidValuef("conflicting observance onsets at %s", utc.Format(time.RFC3339))
+				return invalidValuef("conflicting observance onsets at %s", o.utc.Format(time.RFC3339))
 			}
 			return nil
 		}
-		seen[utc] = o
+		seen[o.utc] = o
 		if len(seen) > limit {
 			return statusErrorf(StatusLimitExceeded, "observance onset count exceeds %d", limit)
 		}
