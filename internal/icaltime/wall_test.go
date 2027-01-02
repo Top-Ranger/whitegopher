@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+// resolveWallInZone resolves a wall time through the production
+// resolveWallWithZone path using the vendored IANA location for zone, and
+// returns both the UTC instant and its local RFC3339 form in that zone.
+func resolveWallInZone(t *testing.T, zoneName string, wall WallTime, gap GapPolicy) (time.Time, string, error) {
+	t.Helper()
+	evaluator := mustEvaluator(t, nil, nil)
+	location, err := evaluator.loadLocation(zoneName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone := &ianaZoneAdapter{location: location}
+	instant, err := resolveWallWithZone(wall, zone, gap)
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	return instant, instant.In(location).Format(time.RFC3339), nil
+}
+
 func TestResolveWallFoldChoosesFirstOccurrence(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -34,17 +52,12 @@ func TestResolveWallFoldChoosesFirstOccurrence(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			evaluator := mustEvaluator(t, nil, nil)
-			location, err := evaluator.loadLocation(test.zone)
-			if err != nil {
-				t.Fatal(err)
-			}
-			instant, err := ResolveWall(test.wall, location, GapUsePreTransitionOffset)
+			instant, _, err := resolveWallInZone(t, test.zone, test.wall, GapUsePreTransitionOffset)
 			if err != nil {
 				t.Fatal(err)
 			}
 			requireInstant(t, instant, test.expected)
-			again, err := ResolveWall(test.wall, location, GapReject)
+			again, _, err := resolveWallInZone(t, test.zone, test.wall, GapReject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,20 +107,15 @@ func TestResolveWallGapUsesPreTransitionOffset(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			evaluator := mustEvaluator(t, nil, nil)
-			location, err := evaluator.loadLocation(test.zone)
-			if err != nil {
-				t.Fatal(err)
-			}
-			instant, err := ResolveWall(test.wall, location, GapUsePreTransitionOffset)
+			instant, local, err := resolveWallInZone(t, test.zone, test.wall, GapUsePreTransitionOffset)
 			if err != nil {
 				t.Fatal(err)
 			}
 			requireInstant(t, instant, test.expected)
-			if got := instant.Format(time.RFC3339); got != test.normalizedLocal {
-				t.Fatalf("normalized local time = %s, expected %s", got, test.normalizedLocal)
+			if local != test.normalizedLocal {
+				t.Fatalf("normalized local time = %s, expected %s", local, test.normalizedLocal)
 			}
-			if _, err := ResolveWall(test.wall, location, GapReject); !errors.Is(err, ErrNonexistentWallTime) {
+			if _, _, err := resolveWallInZone(t, test.zone, test.wall, GapReject); !errors.Is(err, ErrNonexistentWallTime) {
 				t.Fatalf("GapReject error = %v, expected ErrNonexistentWallTime", err)
 			}
 		})
@@ -115,13 +123,8 @@ func TestResolveWallGapUsesPreTransitionOffset(t *testing.T) {
 }
 
 func TestResolveWallOrdinaryTime(t *testing.T) {
-	evaluator := mustEvaluator(t, nil, nil)
-	location, err := evaluator.loadLocation("America/New_York")
-	if err != nil {
-		t.Fatal(err)
-	}
 	wall := WallTime{Year: 2026, Month: time.January, Day: 15, Hour: 12, Form: FormZoned, TZID: "America/New_York"}
-	instant, err := ResolveWall(wall, location, GapUsePreTransitionOffset)
+	instant, _, err := resolveWallInZone(t, "America/New_York", wall, GapUsePreTransitionOffset)
 	if err != nil {
 		t.Fatal(err)
 	}

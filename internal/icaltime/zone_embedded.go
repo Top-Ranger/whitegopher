@@ -8,13 +8,22 @@ import (
 )
 
 // MaxZoneOnsets caps the number of cached onsets per embedded zone. It is
-// aligned to MaxRecurrenceInstances as a starting point.
+// aligned to MaxRecurrenceInstances as a starting point: both bound the
+// memory one object can pin through generated occurrences, and no real-world
+// VTIMEZONE approaches the value (daily transitions would need ~27 years of
+// distinct onsets to reach 10000). Exceeding the cap yields a sticky
+// StatusLimitExceeded rather than unbounded growth. Tuning the value against
+// real-world calendar data remains open.
 const MaxZoneOnsets = MaxRecurrenceInstances
 
 // MaxZoneWorkPerEvaluator caps the total observance-iterator work (RRULE
 // iterator steps) across all embedded zones of one evaluator. It is aligned
-// to MaxRecurrenceWorkPerObject so one object cannot exceed the per-object
-// work cap by spreading high-frequency observance rules across many zones.
+// to MaxRecurrenceWorkPerObject so one object cannot multiply its work budget
+// by spreading high-frequency observance rules across many zones; recurrence
+// work and zone work together stay within roughly twice the per-object
+// recurrence budget. Zones whose onsets come only from DTSTART/RDATE perform
+// no iterator work and are unaffected. Tuning the value against real-world
+// data remains open.
 const MaxZoneWorkPerEvaluator = MaxRecurrenceWorkPerObject
 
 // embeddedZone evaluates a VTIMEZONE's STANDARD/DAYLIGHT observances through
@@ -190,9 +199,17 @@ func (z *embeddedZone) OffsetAt(instant time.Time) (int, error) {
 }
 
 // CandidateOffsets returns the distinct offsets that could apply near the
-// given wall time. It extends the cache across a wide window around the
-// approximate instant and collects the offsets in effect there, covering
-// fold/gap resolution.
+// given wall time. It extends the cache across a ±72h window around the
+// wall time's naive UTC approximation and collects the offset in effect at
+// the window start plus both sides of every onset inside the window.
+//
+// The window is exhaustive, not a heuristic: parseUTCOffset bounds embedded
+// offsets to ±23:59:59 per RFC 5545, so every candidate instant lies within
+// 24h of the naive approximation, inside the window with >=48h margin. The
+// offset in effect at any candidate instant is therefore either the window
+// start offset or the offsetTo of an onset inside the window; both are
+// collected. Callers still verify each candidate by mapping back to local
+// fields.
 func (z *embeddedZone) CandidateOffsets(wall WallTime) ([]int, error) {
 	naive := wall.Naive()
 	const window = 72 * time.Hour

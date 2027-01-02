@@ -142,12 +142,25 @@ UTC-inclusive UNTIL and COUNT enforced against the calculated onset instant.
   counter caps total RRULE iterator steps across all embedded zones
   (`MaxZoneWorkPerEvaluator`, aligned to `MaxRecurrenceWorkPerObject`). Zones
   whose onsets come only from DTSTART/RDATE perform no iterator work and are
-  unaffected by the iterator budget.
+  unaffected by the iterator budget. Both caps align to the recurrence caps
+  as a starting point — they bound what one object can pin in memory and CPU,
+  and no real-world VTIMEZONE approaches them (daily transitions would need
+  ~27 years of distinct onsets to reach `MaxZoneOnsets`); tuning against
+  real-world calendar data remains open.
 - **Coverage-aware wall resolution.** Wall-time resolution skips candidate
   offsets that map outside the zone's covered interval instead of aborting;
   when every candidate falls outside coverage the result is `zone-coverage`.
   Fold and gap policies are unchanged: the earliest instant wins a fold, and
   `GapUsePreTransitionOffset` applies the offset from before the transition.
+- **Exhaustive candidate windows.** `CandidateOffsets` implementations
+  collect offsets across a ±72h window around the wall time's naive UTC
+  approximation. This is exhaustive, not a heuristic: embedded offsets are
+  bounded to ±23:59:59 by RFC 5545 (enforced by `parseUTCOffset`), so every
+  candidate instant lies within 24h of the naive approximation and its
+  governing offset is collected; the IANA adapter samples at six-hour steps,
+  which cannot miss a regime in the vendored data (shortest regime ~95.7h,
+  largest absolute offset 15h56m08s — see §5.2). Callers still verify each
+  candidate by mapping back to local fields.
 
 ### 2.5 Consumer integration (WP10.5)
 
@@ -340,6 +353,14 @@ A blank `time/tzdata` import is insufficient for this design: Go can prefer host
 zoneinfo, making results and persisted bounds host-dependent. Intentional IANA
 updates must review the archive, metadata, and alias targets together and
 increment the occurrence-index version when bounds can change.
+
+Measured extremes of the pinned archive (598 zones, 27,735 explicit
+transitions), which the `CandidateOffsets` sampling bound in §2.4 relies on:
+the largest absolute UTC offset is 15h56m08s (Asia/Manila LMT) and the
+shortest offset regime is ~95.7h (Africa/Freetown, September 1939). IANA
+updates must re-measure these extremes; if the shortest regime ever approaches
+the six-hour sampling step or the largest offset approaches the ±72h window,
+the `ianaZoneAdapter.CandidateOffsets` sampling must be revisited.
 
 ### 5.3 Package choices
 

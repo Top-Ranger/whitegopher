@@ -16,6 +16,24 @@ func testObservance(t *testing.T, name, dtstart, from, to string) *ical.Componen
 	return obs
 }
 
+// driveZoneOnsets parses a single-observance zone and lazily generates onsets
+// up to until through the production embeddedZone cursor engine, returning the
+// cached sorted onsets or the generation error. This keeps onset tests on the
+// same code path the evaluator uses.
+func driveZoneOnsets(t *testing.T, obs *ical.Component, until time.Time) ([]onset, error) {
+	t.Helper()
+	zone := zoneComponent("Custom/Test")
+	zone.Children = []*ical.Component{obs}
+	ez, err := parseEmbeddedZone(zone, "Custom/Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ez.ensureUntil(until); err != nil {
+		return nil, err
+	}
+	return ez.cache, nil
+}
+
 func TestParseObservanceValid(t *testing.T) {
 	obs := testObservance(t, ical.CompTimezoneStandard, "20001105T020000", "-0400", "-0500")
 	obs.Props[ical.PropTimezoneName] = []ical.Prop{{Name: ical.PropTimezoneName, Value: "EST"}}
@@ -154,11 +172,7 @@ func TestObservanceOnsetsDeduplicateAndSort(t *testing.T) {
 	obs := testObservance(t, ical.CompTimezoneStandard, "20000101T000000", "+0100", "+0200")
 	// RDATE duplicates DTSTART and adds an earlier onset.
 	obs.Props[ical.PropRecurrenceDates] = []ical.Prop{{Name: ical.PropRecurrenceDates, Value: "20000101T000000,19990101T000000"}}
-	def, err := parseObservance(obs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onsets, err := def.onsets(100)
+	onsets, err := driveZoneOnsets(t, obs, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,11 +203,9 @@ func TestObservanceOnsetsConflictingDefinitions(t *testing.T) {
 func TestObservanceOnsetsWorkCap(t *testing.T) {
 	obs := testObservance(t, ical.CompTimezoneStandard, "20000101T000000", "+0100", "+0200")
 	obs.Props[ical.PropRecurrenceRule] = []ical.Prop{{Name: ical.PropRecurrenceRule, Value: "FREQ=DAILY"}}
-	def, err := parseObservance(obs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := def.onsets(10); StatusOf(err) != StatusLimitExceeded {
+	// An open-ended daily rule from 2000 exceeds the MaxZoneOnsets cache cap
+	// well before 2040; generation must stop with a sticky limit-exceeded.
+	if _, err := driveZoneOnsets(t, obs, time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)); StatusOf(err) != StatusLimitExceeded {
 		t.Fatalf("status = %s, expected limit-exceeded (error %v)", StatusOf(err), err)
 	}
 }
@@ -203,11 +215,7 @@ func TestObservanceOnsetsRRULEUntilUTCInclusive(t *testing.T) {
 	// DTSTART 2000-01-01 00:00 local at +0000 = 2000-01-01T00:00:00Z.
 	// UNTIL=20000103T000000Z is inclusive; daily onsets on Jan 1, 2, 3.
 	obs.Props[ical.PropRecurrenceRule] = []ical.Prop{{Name: ical.PropRecurrenceRule, Value: "FREQ=DAILY;UNTIL=20000103T000000Z"}}
-	def, err := parseObservance(obs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onsets, err := def.onsets(100)
+	onsets, err := driveZoneOnsets(t, obs, time.Date(2000, 1, 10, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
