@@ -1,6 +1,6 @@
 # Time handling architecture
 
-**Status: work packages 1–7 and 9 implemented; package 8 awaits real-client evidence; package 10 remains.**
+**Status: work packages 1–7 and 9 implemented; package 8 awaits real-client evidence; package 10 design awaits approval.**
 Production `calendar-query` filtering uses the shared evaluator after sharing
 projection and the version-aware SQL prefilter. Old rows are backfilled in the
 background, and query/collection timezone fallbacks are parsed once per report
@@ -132,7 +132,7 @@ embedded definition remains exact because step 1 takes precedence.
 | Fixed-offset embedded zone | Exact | Unknown |
 | IANA | Exact relative to the vendored IANA ZIP version | Unknown |
 | Windows alias | CLDR default region plus vendored IANA rules; approximate for region/history | Unknown |
-| Arbitrary custom DST `VTIMEZONE` | Not implemented; requires WP10 design | Unknown |
+| Arbitrary custom DST `VTIMEZONE` | Not implemented; see the WP10 proposal pending approval | Unknown |
 
 The evaluator distinguishes at least **resolved**, **unknown zone**,
 **unsupported recurrence form**, and **limit exceeded**. Callers must not
@@ -625,6 +625,14 @@ transitions, historical rules, `TZURL`, and territory-specific Exchange
 behavior. It should reuse the same evaluator interface and index versioning
 rather than creating another filtering path.
 
+The [WP10 phase-3 proposal](time-handling-phase3.md) now records the proposed
+lazy observance-transition engine, the 40-profile compatibility matrix, strict
+expansion changes, external recurrence-fixture conflict, work packages, and
+24-40 day estimate. **It is not approved or implemented.** The proposal also
+clarifies that the passing `19d.35` New York fixtures do not prove arbitrary
+embedded-zone evaluation because the current IANA-name resolver can satisfy
+them without reading the embedded rules.
+
 ## 11. Performance and observability
 
 Floating/date and unknown-zone objects will intentionally be scanned more often
@@ -757,7 +765,7 @@ below; steps 1–7 and 9 are complete:
 8. Pass `19d.8`, client tests, and the phase-1 release gate.
    **`19d.8` and the automated gates pass; real-client evidence and release approval are pending.**
 9. Make expansion, free/busy and scheduling consistent. **(Completed in work package 9; no full-matrix or real-client claim.)**
-10. Evaluate arbitrary embedded zones and the full time-range matrix. **(Pending separate design and evidence.)**
+10. Evaluate arbitrary embedded zones and the full time-range matrix. **(Proposal published; design approval and implementation evidence pending.)**
 
 Query-timezone parsing depended only on step 2 and could proceed in parallel
 with steps 3–5. Index writes, backfill, prefiltering, and filtering are separate
