@@ -281,7 +281,17 @@ func matchCompObserved(c *ical.Component, f compFilter, evaluator *icaltime.Eval
 			if !matchCompObserved(ch, compFilter{PropFilters: cf.PropFilters, CompFilters: cf.CompFilters}, evaluator, stats) {
 				continue
 			}
-			if cf.TimeRange == nil || overlapsObserved(ch, rs, re, evaluator, stats) {
+			if cf.TimeRange == nil {
+				found = true
+				break
+			}
+			var matched bool
+			if ch.Name == ical.CompAlarm {
+				matched = matchAlarmObserved(ch, c, rs, re, evaluator, stats)
+			} else {
+				matched = overlapsObserved(ch, rs, re, evaluator, stats)
+			}
+			if matched {
 				found = true
 				break
 			}
@@ -301,6 +311,21 @@ func matchPropObserved(c *ical.Component, pf propFilter, evaluator *icaltime.Eva
 	props := c.Props.Values(strings.ToUpper(pf.Name))
 	if pf.IsNotDefined != nil {
 		return len(props) == 0
+	}
+	if pf.TimeRange != nil && pf.TextMatch == nil && len(pf.ParamFilters) == 0 && evaluator != nil {
+		// A pure time-range prop-filter follows the RFC 4791 9.9 property
+		// predicate, including the effective DTEND/DUE derived from
+		// DTSTART+DURATION when the literal property is absent.
+		rs, re, err := pf.TimeRange.bounds()
+		if err != nil {
+			return false
+		}
+		matched, err := evaluator.MatchProperty(c, pf.Name, icaltime.Window{Start: rs, End: re})
+		if err != nil {
+			stats.observe(err)
+			return timeEvaluationFailsOpen(err)
+		}
+		return matched
 	}
 	for i := range props {
 		p := &props[i]
@@ -367,47 +392,32 @@ func overlapsSpan(s, e, rs, re time.Time) bool {
 	return (re.IsZero() || s.Before(re)) && (rs.IsZero() || e.After(rs))
 }
 
-// overlaps reports whether any instance of c overlaps [rs, re).
-func overlaps(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator) bool {
-	return overlapsObserved(c, rs, re, evaluator, nil)
-}
-
+// overlapsObserved reports whether component c satisfies an RFC 4791 9.9
+// component time-range. Evaluation errors are observed and fail open
+// according to the established policy; authoritative non-matches (including
+// invalid-value results) do not.
 func overlapsObserved(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator, stats *filterStats) bool {
-	if c.Name == ical.CompFreeBusy {
-		// RFC 4791 9.9: for VFREEBUSY the time-range test applies to
-		// the FREEBUSY periods, not to DTSTART/DTEND.
-		if evaluator == nil {
-			return true
-		}
-		for _, p := range c.Props.Values(ical.PropFreeBusy) {
-			for _, period := range strings.Split(p.Value, ",") {
-				span, err := evaluator.Period(&p, strings.TrimSpace(period))
-				if err != nil {
-					stats.observe(err)
-					if timeEvaluationFailsOpen(err) {
-						return true
-					}
-					continue
-				}
-				if overlapsSpan(span.Start, span.End, rs, re) {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	if evaluator == nil {
 		return true
 	}
-	result := evaluator.Occurrences(c, icaltime.Window{Start: rs, End: re})
-	if !result.Complete() {
-		stats.observe(result.Err)
+	matched, err := evaluator.MatchComponent(c, icaltime.Window{Start: rs, End: re})
+	if err != nil {
+		stats.observe(err)
+		return timeEvaluationFailsOpen(err)
+	}
+	return matched
+}
+
+// matchAlarmObserved reports whether a VALARM child satisfies its comp-filter
+// time-range, evaluated against its parent component per RFC 4791 9.9.
+func matchAlarmObserved(alarm, parent *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator, stats *filterStats) bool {
+	if evaluator == nil {
 		return true
 	}
-	for _, instance := range result.Instances {
-		if instance.Source == c && overlapsSpan(instance.Start, instance.End, rs, re) {
-			return true
-		}
+	matched, err := evaluator.MatchAlarm(alarm, parent, icaltime.Window{Start: rs, End: re})
+	if err != nil {
+		stats.observe(err)
+		return timeEvaluationFailsOpen(err)
 	}
-	return false
+	return matched
 }

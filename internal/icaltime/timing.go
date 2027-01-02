@@ -135,9 +135,11 @@ func calendarDays(start, end WallTime) (int, error) {
 	return int(days), nil
 }
 
-func parsePositiveDuration(value string) (int, time.Duration, error) {
-	if !durationValueRE.MatchString(value) || strings.HasPrefix(value, "-") {
-		return 0, 0, invalidValuef("invalid or negative DURATION %q", value)
+// parseDurationBody parses an RFC 5545 DURATION value without a sign into
+// days and clock time. Zero is allowed; callers decide whether to reject it.
+func parseDurationBody(value string) (int, time.Duration, error) {
+	if !durationValueRE.MatchString(value) {
+		return 0, 0, invalidValuef("invalid DURATION %q", value)
 	}
 	body := strings.TrimPrefix(value, "+")
 	body = strings.TrimPrefix(body, "P")
@@ -166,10 +168,43 @@ func parsePositiveDuration(value string) (int, time.Duration, error) {
 		}
 	}
 	clock, err := parseDurationClock(clockPart)
-	if err != nil || days == 0 && clock == 0 {
+	if err != nil {
+		return 0, 0, invalidValuef("invalid DURATION clock %q", value)
+	}
+	return days, clock, nil
+}
+
+func parsePositiveDuration(value string) (int, time.Duration, error) {
+	if strings.HasPrefix(value, "-") {
+		return 0, 0, invalidValuef("invalid or negative DURATION %q", value)
+	}
+	days, clock, err := parseDurationBody(value)
+	if err != nil {
+		return 0, 0, err
+	}
+	if days == 0 && clock == 0 {
 		return 0, 0, invalidValuef("invalid or zero DURATION %q", value)
 	}
 	return days, clock, nil
+}
+
+// parseSignedDuration parses an RFC 5545 DURATION with an optional sign, as
+// used by VALARM TRIGGER offsets and REPEAT delays. Zero is allowed.
+func parseSignedDuration(value string) (time.Duration, error) {
+	sign := time.Duration(1)
+	body := value
+	if strings.HasPrefix(body, "-") {
+		sign = -1
+		body = body[1:]
+	}
+	days, clock, err := parseDurationBody(body)
+	if err != nil {
+		return 0, err
+	}
+	if int64(days) > int64(1<<63-1)/int64(24*time.Hour) {
+		return 0, invalidValuef("DURATION %q exceeds the supported range", value)
+	}
+	return sign * (time.Duration(days)*24*time.Hour + clock), nil
 }
 
 func parseDurationClock(value string) (time.Duration, error) {

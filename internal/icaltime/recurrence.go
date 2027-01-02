@@ -45,6 +45,8 @@ type Window struct {
 type occurrenceBuilder struct {
 	evaluator *Evaluator
 	window    Window
+	keep      func(start, end time.Time) bool
+	stop      func(instant time.Time) bool
 	instances map[RecurrenceID]Instance
 	work      int
 }
@@ -53,8 +55,24 @@ func newOccurrenceBuilder(evaluator *Evaluator, window Window) *occurrenceBuilde
 	return &occurrenceBuilder{
 		evaluator: evaluator,
 		window:    window,
+		keep:      window.overlaps,
+		stop:      window.stop,
 		instances: make(map[RecurrenceID]Instance),
 	}
+}
+
+// newOccurrenceBuilderKeeping builds a builder that keeps the instances
+// satisfying keep instead of the generic window overlap, and stops expansion
+// only once an instance starts after the window end. Component predicates
+// with inclusive boundaries (RFC 4791 9.9 VTODO) can match an instance that
+// touches the window edge, which the generic overlap would prune.
+func newOccurrenceBuilderKeeping(evaluator *Evaluator, window Window, keep func(start, end time.Time) bool) *occurrenceBuilder {
+	builder := newOccurrenceBuilder(evaluator, window)
+	builder.keep = keep
+	builder.stop = func(instant time.Time) bool {
+		return !window.End.IsZero() && instant.After(window.End)
+	}
+	return builder
 }
 
 func (w Window) validate() error {
@@ -91,14 +109,14 @@ func (b *occurrenceBuilder) resolve(wall WallTime, gap GapPolicy) (ResolvedValue
 }
 
 func (b *occurrenceBuilder) add(start ResolvedValue, id RecurrenceID, source *ical.Component, duration timing) error {
-	if b.window.stop(start.Instant) {
+	if b.stop(start.Instant) {
 		return nil
 	}
 	end, endWall, err := b.evaluator.endForInstanceWithWall(start, duration)
 	if err != nil {
 		return err
 	}
-	if !b.window.overlaps(start.Instant, end) {
+	if !b.keep(start.Instant, end) {
 		return nil
 	}
 	if _, exists := b.instances[id]; !exists {
@@ -136,8 +154,18 @@ func (b *occurrenceBuilder) result(err error) Result {
 }
 
 func (e *Evaluator) Occurrences(component *ical.Component, window Window) Result {
-	builder := newOccurrenceBuilder(e, window)
-	if err := window.validate(); err != nil {
+	return e.occurrencesWith(component, newOccurrenceBuilder(e, window))
+}
+
+// occurrencesKeeping is like Occurrences but keeps the instances satisfying
+// keep instead of the generic window overlap, so component predicates with
+// inclusive boundaries see instances that touch the window edge.
+func (e *Evaluator) occurrencesKeeping(component *ical.Component, window Window, keep func(start, end time.Time) bool) Result {
+	return e.occurrencesWith(component, newOccurrenceBuilderKeeping(e, window, keep))
+}
+
+func (e *Evaluator) occurrencesWith(component *ical.Component, builder *occurrenceBuilder) Result {
+	if err := builder.window.validate(); err != nil {
 		return builder.result(err)
 	}
 	if component == nil {
@@ -234,7 +262,7 @@ func (e *Evaluator) Occurrences(component *ical.Component, window Window) Result
 		if err := addExplicit(startWall); err != nil {
 			return builder.result(err)
 		}
-	} else if err := e.expandRule(builder, component, startWall, masterTiming, rule, excluded, overrides, cancelled, window); err != nil {
+	} else if err := e.expandRule(builder, component, startWall, masterTiming, rule, excluded, overrides, cancelled); err != nil {
 		return builder.result(err)
 	}
 	sort.Slice(rdates, func(i, j int) bool { return rdates[i].String() < rdates[j].String() })
@@ -325,7 +353,7 @@ func (e *Evaluator) OriginalOccurrence(master *ical.Component, recurrenceID Wall
 	return builder.result(nil)
 }
 
-func (e *Evaluator) expandRule(builder *occurrenceBuilder, component *ical.Component, start WallTime, masterTiming timing, parsed *parsedRule, excluded map[RecurrenceID]struct{}, overrides map[RecurrenceID]*ical.Component, cancelled bool, window Window) error {
+func (e *Evaluator) expandRule(builder *occurrenceBuilder, component *ical.Component, start WallTime, masterTiming timing, parsed *parsedRule, excluded map[RecurrenceID]struct{}, overrides map[RecurrenceID]*ical.Component, cancelled bool) error {
 	next := parsed.rule.Iterator()
 	validCount := 0
 	for {
@@ -347,7 +375,7 @@ func (e *Evaluator) expandRule(builder *occurrenceBuilder, component *ical.Compo
 		if start.Form == FormZoned && parsed.hasUntil && value.Instant.After(parsed.until.Naive()) {
 			return nil
 		}
-		if window.stop(value.Instant) {
+		if builder.stop(value.Instant) {
 			return nil
 		}
 		validCount++
