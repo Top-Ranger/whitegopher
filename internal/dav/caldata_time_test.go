@@ -83,7 +83,7 @@ func TestExpandUsesResolvedNominalDurationAcrossDST(t *testing.T) {
 
 func testSpanPointer(span timeSpan) *timeSpan { return &span }
 
-func TestExpandFloatingUsesQueryFallbackAndRemainsFloating(t *testing.T) {
+func TestExpandFloatingUsesQueryFallbackAndConvertsToUTC(t *testing.T) {
 	data := testCalendar(t,
 		"BEGIN:VEVENT",
 		"UID:floating",
@@ -96,13 +96,20 @@ func TestExpandFloatingUsesQueryFallbackAndRemainsFloating(t *testing.T) {
 	query := &icaltime.Fallback{Zone: testZone("Query", "+0200"), Source: icaltime.ZoneSourceQuery}
 	collection := &icaltime.Fallback{Zone: testZone("Collection", "+0300"), Source: icaltime.ZoneSourceCollection}
 	spec := &calDataSpec{expand: testSpanPointer(testSpan("20260101T103000Z", "20260101T113000Z"))}
+	// RFC 4791 9.6.5: floating values resolve through the selected fallback
+	// and are emitted as UTC DATE-TIME values without zone references.
 	out := renderTestData(t, data, spec, icaltime.SelectFallback(query, collection))
-	if !strings.Contains(out, "DTSTART:20260101T120000\r\n") || !strings.Contains(out, "DTEND:20260101T130000\r\n") {
-		t.Fatalf("floating output changed form:\n%s", out)
+	for _, want := range []string{"DTSTART:20260101T100000Z", "DTEND:20260101T110000Z"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
 	}
-	if strings.Contains(out, "DTSTART:20260101T120000Z") || strings.Contains(out, "BEGIN:VTIMEZONE") || strings.Contains(out, "RRULE") {
-		t.Fatalf("floating output was not expanded cleanly:\n%s", out)
+	for _, unwanted := range []string{"DTSTART:20260101T120000", "TZID", "BEGIN:VTIMEZONE", "RRULE", "RECURRENCE-ID"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("unexpected %q in\n%s", unwanted, out)
+		}
 	}
+	// With the collection fallback the instance falls outside the window.
 	out = renderTestData(t, data, spec, collection)
 	if strings.Contains(out, "BEGIN:VEVENT") {
 		t.Fatalf("collection fallback unexpectedly matched:\n%s", out)
@@ -218,7 +225,7 @@ func TestFreeBusyPeriodFilteringAndLimitingUseEvaluator(t *testing.T) {
 	}
 }
 
-func TestExpandRetainsZoneForUnexpandedComponent(t *testing.T) {
+func TestExpandDropsZoneAndConvertsEveryComponent(t *testing.T) {
 	zone := "BEGIN:VTIMEZONE\r\nTZID:Custom/Fixed\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE"
 	data := testCalendar(t,
 		zone,
@@ -235,13 +242,33 @@ func TestExpandRetainsZoneForUnexpandedComponent(t *testing.T) {
 		"DTSTART;TZID=Custom/Fixed:20260102T120000",
 		"DTEND;TZID=Custom/Fixed:20260102T130000",
 		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:outside",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/Fixed:20260105T120000",
+		"DTEND;TZID=Custom/Fixed:20260105T130000",
+		"END:VEVENT",
 	)
 	out := renderTestData(t, data, &calDataSpec{expand: testSpanPointer(testSpan("20260101T000000Z", "20260103T000000Z"))}, nil)
-	if !strings.Contains(out, "BEGIN:VTIMEZONE") || !strings.Contains(out, "DTSTART;TZID=Custom/Fixed:20260102T120000") {
-		t.Fatalf("zone needed by original component was removed:\n%s", out)
+	// RFC 4791 9.6.5: no VTIMEZONE components or TZID references remain, and
+	// every returned component carries UTC values.
+	for _, unwanted := range []string{"BEGIN:VTIMEZONE", "TZID"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("unexpected %q in\n%s", unwanted, out)
+		}
 	}
-	if !strings.Contains(out, "DTSTART:20260101T100000Z") {
-		t.Fatalf("recurring component was not expanded to UTC:\n%s", out)
+	for _, want := range []string{
+		"DTSTART:20260101T100000Z",
+		"DTSTART:20260102T100000Z",
+		"DTEND:20260102T110000Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	// The non-recurring component outside the expand window is not returned.
+	if strings.Contains(out, "UID:outside") {
+		t.Errorf("component outside the expand window was returned:\n%s", out)
 	}
 }
 

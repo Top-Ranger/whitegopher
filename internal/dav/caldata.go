@@ -225,23 +225,12 @@ func limitFreeBusySet(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evalu
 	}
 }
 
-func recurrenceSeriesMaster(comps []*ical.Component, override *ical.Component) *ical.Component {
-	uid, err := override.Props.Text(ical.PropUID)
-	if err != nil || uid == "" {
-		return nil
-	}
-	for _, candidate := range comps {
-		if candidate == override || candidate.Name != override.Name || candidate.Props.Get(ical.PropRecurrenceID) != nil {
-			continue
-		}
-		otherUID, err := candidate.Props.Text(ical.PropUID)
-		if err == nil && otherUID == uid {
-			return candidate
-		}
-	}
-	return nil
-}
-
+// limitRecurrences implements RFC 4791 9.6.6: the master component is always
+// retained, and an overridden component is retained when its current or
+// original scheduled time impacts the window under the same RFC 4791 9.9
+// logic used for time-range filters. RANGE=THISANDFUTURE overrides are
+// retained when any affected instance impacts the window by its original or
+// shifted time. Incomplete evaluations retain data.
 func limitRecurrences(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evaluator) {
 	window := icaltime.Window{Start: sp.start, End: sp.end}
 	kept := make([]*ical.Component, 0, len(cal.Children))
@@ -251,16 +240,22 @@ func limitRecurrences(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evalu
 			kept = append(kept, c)
 			continue
 		}
-		current := evaluator.Occurrences(c, window)
-		keep := !current.Complete() || len(current.Instances) != 0
+		keep := false
+		if matched, err := evaluator.MatchComponent(c, window); err != nil || matched {
+			keep = true
+		}
 		if !keep {
-			if master := recurrenceSeriesMaster(cal.Children, c); master != nil {
+			if master := icaltime.SeriesMaster(cal.Children, c); master != nil {
 				rid, err := icaltime.ParseWallTime(ridProp)
-				if err != nil {
+				switch {
+				case err != nil:
 					keep = true
-				} else {
-					original := evaluator.OriginalOccurrence(master, rid, window)
-					keep = !original.Complete() || len(original.Instances) != 0
+				case strings.EqualFold(ridProp.Params.Get(ical.ParamRange), "THISANDFUTURE"):
+					matched, err := evaluator.MatchRangeImpact(master, c, window)
+					keep = err != nil || matched
+				default:
+					matched, err := evaluator.MatchOriginalOccurrence(master, rid, window)
+					keep = err != nil || matched
 				}
 			}
 		}
@@ -286,151 +281,162 @@ func hasRecurrenceProperties(c *ical.Component) bool {
 
 func hasSeriesOverrides(comps []*ical.Component, master *ical.Component) bool {
 	for _, candidate := range comps {
-		if candidate.Props.Get(ical.PropRecurrenceID) != nil && recurrenceSeriesMaster(comps, candidate) == master {
+		if candidate.Props.Get(ical.PropRecurrenceID) != nil && icaltime.SeriesMaster(comps, candidate) == master {
 			return true
 		}
 	}
 	return false
 }
 
-func timezoneReference(c *ical.Component) bool {
-	for _, props := range c.Props {
-		for _, prop := range props {
-			if prop.Params.Get(ical.ParamTimezoneID) != "" {
-				return true
+// strictDateTimeProperty formats a temporal value for strict expansion
+// (RFC 4791 9.6.5): DATE values stay DATE values, and every other form
+// becomes a UTC DATE-TIME without zone references.
+func strictDateTimeProperty(name string, wall icaltime.WallTime, instant time.Time) *ical.Prop {
+	prop := &ical.Prop{Name: name, Params: ical.Params{}}
+	if wall.Form == icaltime.FormDate {
+		prop.Value = wall.Naive().Format("20060102")
+		prop.Params.Set(ical.ParamValue, "DATE")
+	} else {
+		prop.Value = instant.UTC().Format(icalUTC)
+	}
+	return prop
+}
+
+// stripZoneReferences converts any remaining zone-referenced temporal value
+// in c (including nested components such as VALARM triggers) to UTC and
+// removes the TZID parameter, as RFC 4791 9.6.5 forbids zone references in
+// expanded output. A value that cannot be resolved makes the expansion
+// incomplete so the caller returns the original bytes.
+func stripZoneReferences(evaluator *icaltime.Evaluator, c *ical.Component) error {
+	for name, props := range c.Props {
+		for i := range props {
+			prop := &props[i]
+			if prop.Params.Get(ical.ParamTimezoneID) == "" {
+				continue
 			}
+			wall, err := icaltime.ParseWallTime(prop)
+			if err != nil {
+				return err
+			}
+			resolved, err := evaluator.ResolveWallTime(wall)
+			if err != nil {
+				return err
+			}
+			converted := strictDateTimeProperty(prop.Name, wall, resolved.Instant)
+			prop.Value = converted.Value
+			prop.Params.Del(ical.ParamTimezoneID)
 		}
+		c.Props[name] = props
 	}
 	for _, child := range c.Children {
-		if timezoneReference(child) {
-			return true
+		if err := stripZoneReferences(evaluator, child); err != nil {
+			return err
 		}
 	}
-	return false
+	return nil
 }
 
-func expandedChildren(cal *ical.Calendar, out []*ical.Component) []*ical.Component {
-	needed := false
-	for _, props := range cal.Component.Props {
-		for _, prop := range props {
-			if prop.Params.Get(ical.ParamTimezoneID) != "" {
-				needed = true
+// strictInstanceOf builds the expanded component for one recurrence instance:
+// a clone of the instance's source component without recurrence properties,
+// with DTSTART and the effective end rewritten as UTC DATE-TIME (or DATE)
+// values, without zone references, and with RECURRENCE-ID present exactly
+// when the instance is not the series' initial instance.
+func strictInstanceOf(evaluator *icaltime.Evaluator, c *ical.Component, instance icaltime.Instance, seriesStart icaltime.WallTime, seriesMaster *ical.Component, recurring bool) (*ical.Component, error) {
+	out := sched.CloneComponent(instance.Source)
+	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates,
+		ical.PropRecurrenceID, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropDue} {
+		out.Props.Del(name)
+	}
+	if recurring && instance.RecurrenceID.Wall != seriesStart {
+		rid, err := evaluator.ResolveWallTime(instance.RecurrenceID.Wall)
+		if err != nil {
+			return nil, err
+		}
+		out.Props.Set(strictDateTimeProperty(ical.PropRecurrenceID, instance.RecurrenceID.Wall, rid.Instant))
+	}
+	out.Props.Set(strictDateTimeProperty(ical.PropDateTimeStart, instance.StartWall, instance.Start))
+	if instance.End.After(instance.Start) {
+		name := ical.PropDateTimeEnd
+		if c.Name == ical.CompToDo {
+			endSource := instance.Source
+			if endSource.Props.Get(ical.PropDateTimeEnd) == nil && endSource.Props.Get(ical.PropDue) == nil &&
+				endSource.Props.Get(ical.PropDuration) == nil && seriesMaster != nil {
+				endSource = seriesMaster
+			}
+			if endSource.Props.Get(ical.PropDue) != nil || endSource.Props.Get(ical.PropDuration) != nil {
+				name = ical.PropDue
 			}
 		}
+		out.Props.Set(strictDateTimeProperty(name, instance.EndWall, instance.End))
 	}
-	for _, c := range out {
-		needed = needed || timezoneReference(c)
+	if err := stripZoneReferences(evaluator, out); err != nil {
+		return nil, err
 	}
-	if !needed {
-		return out
-	}
-	children := make([]*ical.Component, 0, len(out)+len(cal.Children))
-	for _, c := range cal.Children {
-		if c.Name == ical.CompTimezone {
-			children = append(children, c)
-		}
-	}
-	return append(children, out...)
+	return out, nil
 }
 
+// expandCalendar implements strict RFC 4791 9.6.5 expansion. Every recurrence
+// instance that satisfies the same RFC 4791 9.9 component predicate used by
+// time-range filters is emitted as its own component in strict form: UTC
+// DATE-TIME values (DATE values preserved), no recurrence properties, no
+// VTIMEZONE components or TZID references, and RECURRENCE-ID exactly on
+// non-initial instances. Components whose evaluation is incomplete make the
+// whole expansion fail so the caller returns the original bytes.
 func expandCalendar(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evaluator) bool {
 	window := icaltime.Window{Start: sp.start, End: sp.end}
-	overrideMasters := make(map[*ical.Component]*ical.Component)
-	for _, c := range cal.Children {
-		if c.Props.Get(ical.PropRecurrenceID) != nil {
-			overrideMasters[c] = recurrenceSeriesMaster(cal.Children, c)
-		}
-	}
 	var out []*ical.Component
-	appendResult := func(master *ical.Component, result icaltime.Result) bool {
+	for _, c := range cal.Children {
+		if c.Name == ical.CompTimezone {
+			continue
+		}
+		if !expandableComponent(c) {
+			out = append(out, c)
+			continue
+		}
+		recurring := hasRecurrenceProperties(c) || c.Props.Get(ical.PropRecurrenceID) != nil || hasSeriesOverrides(cal.Children, c)
+		seriesMaster := icaltime.SeriesMaster(cal.Children, c)
+		startTarget := c
+		if seriesMaster != nil {
+			startTarget = seriesMaster
+		}
+		var seriesStart icaltime.WallTime
+		if startProp := startTarget.Props.Get(ical.PropDateTimeStart); startProp != nil {
+			wall, err := icaltime.ParseWallTime(startProp)
+			if err != nil {
+				return false
+			}
+			seriesStart = wall
+		}
+		result := evaluator.MatchInstances(c, window)
 		if !result.Complete() {
 			return false
 		}
+		emitted := 0
 		for _, instance := range result.Instances {
-			component, err := instanceOf(evaluator, master, instance)
+			if instance.Source != c {
+				continue
+			}
+			component, err := strictInstanceOf(evaluator, c, instance, seriesStart, seriesMaster, recurring)
 			if err != nil {
 				return false
 			}
 			out = append(out, component)
+			emitted++
 		}
-		return true
-	}
-	for _, c := range cal.Children {
-		if c.Name == ical.CompTimezone {
-			continue
-		}
-		if c.Props.Get(ical.PropRecurrenceID) != nil {
-			if overrideMasters[c] != nil {
-				continue
-			}
-			if !expandableComponent(c) {
-				out = append(out, c)
-				continue
-			}
-			if !appendResult(c, evaluator.Occurrences(c, window)) {
+		if emitted == 0 {
+			// No instance impacts the window. Components whose row matches
+			// without defining instances (a VTODO with no temporal
+			// properties) are retained unchanged; anything else is outside
+			// the window and dropped from the expanded output.
+			matched, err := evaluator.MatchComponent(c, window)
+			if err != nil {
 				return false
 			}
-			continue
-		}
-		if !expandableComponent(c) || !hasRecurrenceProperties(c) && !hasSeriesOverrides(cal.Children, c) {
-			out = append(out, c)
-			continue
-		}
-		if !appendResult(c, evaluator.Occurrences(c, window)) {
-			return false
+			if matched {
+				out = append(out, sched.CloneComponent(c))
+			}
 		}
 	}
-	cal.Children = expandedChildren(cal, out)
+	cal.Children = out
 	return true
-}
-
-func cloneCalendarProperty(prop *ical.Prop) *ical.Prop {
-	clone := *prop
-	clone.Params = ical.Params{}
-	for key, values := range prop.Params {
-		clone.Params[key] = append([]string(nil), values...)
-	}
-	return &clone
-}
-
-func instanceOf(evaluator *icaltime.Evaluator, master *ical.Component, instance icaltime.Instance) (*ical.Component, error) {
-	src := instance.Source
-	dueOnly := src.Props.Get(ical.PropDateTimeStart) == nil && src.Props.Get(ical.PropDue) != nil
-	c := sched.CloneComponent(src)
-	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates,
-		ical.PropRecurrenceID, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropDue} {
-		c.Props.Del(name)
-	}
-	rid, err := evaluator.ResolveWallTime(instance.RecurrenceID.Wall)
-	if err != nil {
-		return nil, err
-	}
-	c.Props.Set(icaltime.FormatProperty(ical.PropRecurrenceID, instance.RecurrenceID.Wall, rid.Instant))
-	if dueOnly {
-		c.Props.Set(icaltime.FormatProperty(ical.PropDue, instance.StartWall, instance.Start))
-		return c, nil
-	}
-	c.Props.Set(icaltime.FormatProperty(ical.PropDateTimeStart, instance.StartWall, instance.Start))
-	if master.Name == ical.CompJournal {
-		return c, nil
-	}
-	durationSource := src
-	if durationSource.Props.Get(ical.PropDateTimeEnd) == nil && durationSource.Props.Get(ical.PropDue) == nil && durationSource.Props.Get(ical.PropDuration) == nil {
-		durationSource = master
-	}
-	duration := durationSource.Props.Get(ical.PropDuration)
-	if duration != nil && durationSource.Props.Get(ical.PropDateTimeEnd) == nil && durationSource.Props.Get(ical.PropDue) == nil &&
-		(instance.StartWall.Form == icaltime.FormFloating || instance.StartWall.Form == icaltime.FormDate) {
-		c.Props.Set(cloneCalendarProperty(duration))
-		return c, nil
-	}
-	if !instance.End.After(instance.Start) {
-		return c, nil
-	}
-	name := ical.PropDateTimeEnd
-	if master.Name == ical.CompToDo && (durationSource.Props.Get(ical.PropDue) != nil || duration != nil) {
-		name = ical.PropDue
-	}
-	c.Props.Set(icaltime.FormatProperty(name, instance.EndWall, instance.End))
-	return c, nil
 }

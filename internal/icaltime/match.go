@@ -77,7 +77,7 @@ func matchAnyInstance(c *ical.Component, result Result) (bool, error) {
 // gives a span with strict boundaries, a DATE-TIME DTSTART without an end is
 // a zero-length instance, and a DATE DTSTART without an end spans one day.
 func (e *Evaluator) matchEvent(c *ical.Component, window Window) (bool, error) {
-	return matchAnyInstance(c, e.Occurrences(c, window))
+	return matchAnyInstance(c, e.MatchInstances(c, window))
 }
 
 // matchJournal implements the RFC 4791 9.9 VJOURNAL rows: a DATE-TIME DTSTART
@@ -92,7 +92,43 @@ func (e *Evaluator) matchJournal(c *ical.Component, window Window) (bool, error)
 	if startProp == nil {
 		return false, nil
 	}
-	return matchAnyInstance(c, e.Occurrences(c, window))
+	return matchAnyInstance(c, e.MatchInstances(c, window))
+}
+
+// MatchInstances returns the recurrence instances of c's series that satisfy
+// the RFC 4791 9.9 component time-range predicate for window, selected by the
+// row of c's property state. Instances sourced from override components are
+// included; callers evaluating a single component filter by Instance.Source.
+// VTODO rows without DTSTART or DUE (COMPLETED, CREATED, or no temporal
+// properties) define no recurrence instances and return an empty complete
+// result. The result status carries any evaluation error so callers can apply
+// their fail-open policy.
+func (e *Evaluator) MatchInstances(c *ical.Component, window Window) Result {
+	if err := window.validate(); err != nil {
+		return Result{Status: StatusOf(err), Err: err}
+	}
+	if c == nil {
+		err := invalidValuef("nil calendar component")
+		return Result{Status: StatusOf(err), Err: err}
+	}
+	switch c.Name {
+	case ical.CompEvent:
+		return e.Occurrences(c, window)
+	case ical.CompJournal:
+		startProp, err := singleProperty(c, ical.PropDateTimeStart)
+		if err != nil {
+			return Result{Status: StatusOf(err), Err: err}
+		}
+		if startProp == nil {
+			return Result{Status: StatusResolved}
+		}
+		return e.Occurrences(c, window)
+	case ical.CompToDo:
+		return e.matchToDoInstancesResult(c, window)
+	default:
+		err := statusErrorf(StatusUnsupported, "component %s does not support time-range matching", c.Name)
+		return Result{Status: StatusOf(err), Err: err}
+	}
 }
 
 // matchToDo implements the RFC 4791 9.9 VTODO table exactly, including its
@@ -112,6 +148,9 @@ func (e *Evaluator) matchToDo(c *ical.Component, window Window) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if dtstart != nil || due != nil || duration != nil {
+		return matchAnyInstance(c, e.MatchInstances(c, window))
+	}
 	completed, err := singleProperty(c, ical.PropCompleted)
 	if err != nil {
 		return false, err
@@ -120,41 +159,133 @@ func (e *Evaluator) matchToDo(c *ical.Component, window Window) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	switch {
-	case dtstart != nil && duration != nil && due == nil:
-		// (start <= DTSTART+DURATION) AND ((end > DTSTART) OR (end >= DTSTART+DURATION))
-		return e.matchToDoInstances(c, window, func(start, end time.Time) bool {
-			return windowStartAtOrBefore(window, end) && (windowEndAfter(window, start) || windowEndAtOrAfter(window, end))
-		})
-	case dtstart != nil && duration == nil && due != nil:
-		// ((start < DUE) OR (start <= DTSTART)) AND ((end > DTSTART) OR (end >= DUE))
-		return e.matchToDoInstances(c, window, func(start, end time.Time) bool {
-			return (windowStartBefore(window, end) || windowStartAtOrBefore(window, start)) &&
-				(windowEndAfter(window, start) || windowEndAtOrAfter(window, end))
-		})
-	case dtstart != nil && duration == nil && due == nil:
-		// (start <= DTSTART) AND (end > DTSTART)
-		return e.matchToDoInstances(c, window, func(start, end time.Time) bool {
-			return windowStartAtOrBefore(window, start) && windowEndAfter(window, start)
-		})
-	case dtstart == nil && duration == nil && due != nil:
-		// (start < DUE) AND (end >= DUE); the instance is zero-length at DUE.
-		return e.matchToDoInstances(c, window, func(start, end time.Time) bool {
-			return windowStartBefore(window, start) && windowEndAtOrAfter(window, start)
-		})
-	case dtstart == nil && duration == nil && due == nil:
-		return e.matchToDoCompletedCreated(window, completed, created)
+	return e.matchToDoCompletedCreated(window, completed, created)
+}
+
+// matchToDoInstancesResult evaluates the RFC 4791 9.9 VTODO rows that define
+// recurrence instances (DTSTART and/or DUE present) and returns the matching
+// instances. Rows without DTSTART or DUE define no instances.
+func (e *Evaluator) matchToDoInstancesResult(c *ical.Component, window Window) Result {
+	keep, defined, err := componentRowKeep(c, window)
+	if err != nil {
+		return Result{Status: StatusOf(err), Err: err}
+	}
+	if !defined {
+		return Result{Status: StatusResolved}
+	}
+	return e.occurrencesKeeping(c, window, keep)
+}
+
+// componentRowKeep returns the RFC 4791 9.9 row predicate for c's property
+// state. defined is false for VTODO rows that define no recurrence instances
+// (COMPLETED, CREATED, or no temporal properties) and for a VJOURNAL without
+// DTSTART, whose row is authoritatively false.
+func componentRowKeep(c *ical.Component, window Window) (keep func(start, end time.Time, id RecurrenceID, source *ical.Component) bool, defined bool, err error) {
+	generic := func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+		return window.overlaps(start, end)
+	}
+	switch c.Name {
+	case ical.CompEvent:
+		return generic, true, nil
+	case ical.CompJournal:
+		startProp, err := singleProperty(c, ical.PropDateTimeStart)
+		if err != nil {
+			return nil, false, err
+		}
+		if startProp == nil {
+			return nil, false, nil
+		}
+		return generic, true, nil
+	case ical.CompToDo:
+		dtstart, err := singleProperty(c, ical.PropDateTimeStart)
+		if err != nil {
+			return nil, false, err
+		}
+		due, err := singleProperty(c, ical.PropDue)
+		if err != nil {
+			return nil, false, err
+		}
+		duration, err := singleProperty(c, ical.PropDuration)
+		if err != nil {
+			return nil, false, err
+		}
+		switch {
+		case dtstart != nil && duration != nil && due == nil:
+			// (start <= DTSTART+DURATION) AND ((end > DTSTART) OR (end >= DTSTART+DURATION))
+			return func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+				return windowStartAtOrBefore(window, end) && (windowEndAfter(window, start) || windowEndAtOrAfter(window, end))
+			}, true, nil
+		case dtstart != nil && duration == nil && due != nil:
+			// ((start < DUE) OR (start <= DTSTART)) AND ((end > DTSTART) OR (end >= DUE))
+			return func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+				return (windowStartBefore(window, end) || windowStartAtOrBefore(window, start)) &&
+					(windowEndAfter(window, start) || windowEndAtOrAfter(window, end))
+			}, true, nil
+		case dtstart != nil && duration == nil && due == nil:
+			// (start <= DTSTART) AND (end > DTSTART)
+			return func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+				return windowStartAtOrBefore(window, start) && windowEndAfter(window, start)
+			}, true, nil
+		case dtstart == nil && duration == nil && due != nil:
+			// (start < DUE) AND (end >= DUE); the instance is zero-length at DUE.
+			return func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+				return windowStartBefore(window, start) && windowEndAtOrAfter(window, start)
+			}, true, nil
+		case dtstart == nil && duration == nil && due == nil:
+			return nil, false, nil
+		default:
+			return nil, false, invalidValuef("VTODO property combination has no RFC 4791 9.9 time-range row")
+		}
 	default:
-		return false, invalidValuef("VTODO property combination has no RFC 4791 9.9 time-range row")
+		return nil, false, statusErrorf(StatusUnsupported, "component %s does not support time-range matching", c.Name)
 	}
 }
 
-// matchToDoInstances evaluates a VTODO row over every recurrence instance.
-// The builder keeps instances by the row predicate with a relaxed stop so
-// inclusive window-edge instances are not pruned before the predicate sees
-// them.
-func (e *Evaluator) matchToDoInstances(c *ical.Component, window Window, keep func(start, end time.Time) bool) (bool, error) {
-	return matchAnyInstance(c, e.occurrencesKeeping(c, window, keep))
+// MatchOriginalOccurrence reports whether the original (pre-override)
+// scheduled time of the instance identified by recurrenceID impacts window,
+// tested with the master's RFC 4791 9.9 row. It implements the original-time
+// half of the RFC 4791 9.6.6 limiting rule.
+func (e *Evaluator) MatchOriginalOccurrence(master *ical.Component, recurrenceID WallTime, window Window) (bool, error) {
+	if err := window.validate(); err != nil {
+		return false, err
+	}
+	if master == nil || master.Props.Get(ical.PropRecurrenceID) != nil {
+		return false, invalidValuef("original occurrence requires a recurrence master")
+	}
+	startProp, err := singleProperty(master, ical.PropDateTimeStart)
+	if err != nil {
+		return false, err
+	}
+	if startProp == nil {
+		return false, invalidValuef("recurrence master has no DTSTART")
+	}
+	startWall, err := ParseWallTime(startProp)
+	if err != nil {
+		return false, err
+	}
+	if recurrenceID.Form != startWall.Form || recurrenceID.TZID != startWall.TZID {
+		return false, invalidValuef("RECURRENCE-ID form does not match DTSTART")
+	}
+	keep, defined, err := componentRowKeep(master, window)
+	if err != nil {
+		return false, err
+	}
+	if !defined {
+		return false, nil
+	}
+	masterTiming, _, err := e.timingForComponent(master, startWall)
+	if err != nil {
+		return false, err
+	}
+	value, err := e.resolveWall(recurrenceID, GapUsePreTransitionOffset)
+	if err != nil {
+		return false, err
+	}
+	end, _, err := e.endForInstanceWithWall(value, masterTiming)
+	if err != nil {
+		return false, err
+	}
+	return keep(value.Instant, end, RecurrenceID{Wall: recurrenceID}, master), nil
 }
 
 // matchToDoCompletedCreated implements the RFC 4791 9.9 VTODO rows for a
@@ -380,12 +511,15 @@ func (e *Evaluator) alarmParentEnd(parent *ical.Component) (time.Time, error) {
 
 // MatchProperty implements the RFC 4791 9.9 property time-range condition
 // (start <= date-time) AND (end > date-time) for the named property of c.
+// For the recurrence-timing properties DTSTART, DTEND, and DUE on a component
+// that belongs to a recurrence series, the effective value of every instance
+// is tested, as the RFC 4791 9.9 preamble requires; instance ends come from
+// each instance's own source component, including duration inheritance.
 // When the literal property is absent, the effective DTEND of a VEVENT or DUE
 // of a VTODO derived from DTSTART+DURATION is tested instead, as RFC 4791 9.9
 // requires; an absent property with no effective value is authoritatively
 // false. When no literal value matches, the first resolution error is
-// returned so the caller can apply its fail-open policy. Recurrence instances
-// are not expanded here.
+// returned so the caller can apply its fail-open policy.
 func (e *Evaluator) MatchProperty(c *ical.Component, name string, window Window) (bool, error) {
 	if err := window.validate(); err != nil {
 		return false, err
@@ -393,7 +527,11 @@ func (e *Evaluator) MatchProperty(c *ical.Component, name string, window Window)
 	if c == nil {
 		return false, invalidValuef("nil calendar component")
 	}
-	props := c.Props.Values(strings.ToUpper(name))
+	name = strings.ToUpper(name)
+	if recurrencePropertyName(c, name) && e.inRecurrenceSeries(c) {
+		return e.matchSeriesProperty(c, name, window)
+	}
+	props := c.Props.Values(name)
 	var firstErr error
 	for i := range props {
 		value, err := e.DateTime(&props[i])
@@ -413,7 +551,7 @@ func (e *Evaluator) MatchProperty(c *ical.Component, name string, window Window)
 		}
 		return false, nil
 	}
-	if !effectiveEndName(c, strings.ToUpper(name)) {
+	if !effectiveEndName(c, name) {
 		return false, nil
 	}
 	end, ok, err := e.effectiveEndInstant(c)
@@ -482,4 +620,188 @@ func (e *Evaluator) effectiveEndInstant(c *ical.Component) (time.Time, bool, err
 		return time.Time{}, false, err
 	}
 	return end, true, nil
+}
+
+// recurrencePropertyName reports whether name is a recurrence-timing property
+// whose effective value RFC 4791 9.9 infers per recurrence instance for c's
+// component type: DTSTART for VEVENT/VTODO/VJOURNAL, DTEND for VEVENT, and DUE
+// for VTODO.
+func recurrencePropertyName(c *ical.Component, name string) bool {
+	switch name {
+	case ical.PropDateTimeStart:
+		return c.Name == ical.CompEvent || c.Name == ical.CompToDo || c.Name == ical.CompJournal
+	case ical.PropDateTimeEnd:
+		return c.Name == ical.CompEvent
+	case ical.PropDue:
+		return c.Name == ical.CompToDo
+	default:
+		return false
+	}
+}
+
+// inRecurrenceSeries reports whether c belongs to a recurrence series: it
+// carries recurrence properties or a RECURRENCE-ID, or a sibling component
+// with the same UID and name carries a RECURRENCE-ID.
+func (e *Evaluator) inRecurrenceSeries(c *ical.Component) bool {
+	if c.Props.Get(ical.PropRecurrenceRule) != nil || c.Props.Get(ical.PropRecurrenceDates) != nil || c.Props.Get(ical.PropRecurrenceID) != nil {
+		return true
+	}
+	if e.object == nil {
+		return false
+	}
+	uid, err := c.Props.Text(ical.PropUID)
+	if err != nil || uid == "" {
+		return false
+	}
+	for _, sibling := range e.object.Children {
+		if sibling == c || sibling.Name != c.Name || sibling.Props.Get(ical.PropRecurrenceID) == nil {
+			continue
+		}
+		otherUID, err := sibling.Props.Text(ical.PropUID)
+		if err == nil && otherUID == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// seriesEndDefined reports whether the series c belongs to defines an
+// effective end (DTEND, DUE, or DURATION) for its instances. An override
+// without its own end properties inherits the master's timing.
+func (e *Evaluator) seriesEndDefined(c *ical.Component) bool {
+	hasEnd := func(x *ical.Component) bool {
+		return x.Props.Get(ical.PropDateTimeEnd) != nil || x.Props.Get(ical.PropDue) != nil || x.Props.Get(ical.PropDuration) != nil
+	}
+	if hasEnd(c) {
+		return true
+	}
+	if c.Props.Get(ical.PropRecurrenceID) != nil && e.object != nil {
+		if master := SeriesMaster(e.object.Children, c); master != nil && hasEnd(master) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchSeriesProperty evaluates a recurrence-timing property filter over
+// every instance of c's series. DTSTART tests each instance start whose
+// source component carries DTSTART; DTEND and DUE test each instance's
+// effective end, which the occurrence engine derives from the instance
+// source's explicit end or duration, including master timing inheritance.
+func (e *Evaluator) matchSeriesProperty(c *ical.Component, name string, window Window) (bool, error) {
+	var keep func(start, end time.Time, id RecurrenceID, source *ical.Component) bool
+	if name == ical.PropDateTimeStart {
+		keep = func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+			if source.Props.Get(ical.PropDateTimeStart) == nil {
+				return false
+			}
+			return windowStartAtOrBefore(window, start) && windowEndAfter(window, start)
+		}
+	} else {
+		if !e.seriesEndDefined(c) {
+			return false, nil
+		}
+		keep = func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+			return windowStartAtOrBefore(window, end) && windowEndAfter(window, end)
+		}
+	}
+	result := e.occurrencesKeeping(c, window, keep)
+	if !result.Complete() {
+		return false, result.Err
+	}
+	return len(result.Instances) > 0, nil
+}
+
+// MatchRangeImpact reports whether a RANGE=THISANDFUTURE override impacts
+// window through any affected instance, per RFC 4791 9.6.6 and RFC 5545
+// 3.8.4.4: an affected instance is one whose recurrence identity is the
+// override's RECURRENCE-ID or later, and it impacts the window when either
+// its original (pre-override) scheduled time or its shifted scheduled time
+// satisfies the master's RFC 4791 9.9 row. Separate override components are
+// not affected and are excluded. The override's own current instance is
+// tested separately through MatchComponent.
+func (e *Evaluator) MatchRangeImpact(master, override *ical.Component, window Window) (bool, error) {
+	if err := window.validate(); err != nil {
+		return false, err
+	}
+	if master == nil || override == nil {
+		return false, invalidValuef("nil master or override component")
+	}
+	ridProp, err := singleProperty(override, ical.PropRecurrenceID)
+	if err != nil {
+		return false, err
+	}
+	if ridProp == nil || !strings.EqualFold(ridProp.Params.Get(ical.ParamRange), "THISANDFUTURE") {
+		return false, invalidValuef("override is not a RANGE=THISANDFUTURE override")
+	}
+	rid, err := ParseWallTime(ridProp)
+	if err != nil {
+		return false, err
+	}
+	startProp, err := singleProperty(master, ical.PropDateTimeStart)
+	if err != nil {
+		return false, err
+	}
+	if startProp == nil {
+		return false, invalidValuef("recurrence master has no DTSTART")
+	}
+	masterStart, err := ParseWallTime(startProp)
+	if err != nil {
+		return false, err
+	}
+	masterTiming, _, err := e.timingForComponent(master, masterStart)
+	if err != nil {
+		return false, err
+	}
+	keep, defined, err := componentRowKeep(master, window)
+	if err != nil {
+		return false, err
+	}
+	if !defined {
+		return false, nil
+	}
+	// Validate the range override form (DTSTART presence, form and zone
+	// match); the shifted pass below lets the engine derive the shift itself.
+	probe := newOccurrenceBuilder(e, window)
+	if _, err := e.computeRangeShift(probe, masterStart, masterTiming, &rangeOverride{component: override, rid: rid}); err != nil {
+		return false, err
+	}
+	// The range identity's own original scheduled time.
+	originalStart, err := e.resolveWall(rid, GapUsePreTransitionOffset)
+	if err != nil {
+		return false, err
+	}
+	originalEnd, _, err := e.endForInstanceWithWall(originalStart, masterTiming)
+	if err != nil {
+		return false, err
+	}
+	if keep(originalStart.Instant, originalEnd, RecurrenceID{Wall: rid}, master) {
+		return true, nil
+	}
+	affected := func(id RecurrenceID, source *ical.Component) bool {
+		return source == master && id.Wall.Naive().After(rid.Naive())
+	}
+	// Original scheduled times of later affected instances: generate the
+	// master series with the range shift disabled.
+	original := newOccurrenceBuilderKeeping(e, window, func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+		return affected(id, source) && keep(start, end, id, source)
+	})
+	original.disableRangeShift = true
+	originalResult := e.occurrencesWith(master, original)
+	if !originalResult.Complete() {
+		return false, originalResult.Err
+	}
+	if len(originalResult.Instances) > 0 {
+		return true, nil
+	}
+	// Shifted scheduled times of later affected instances: the engine applies
+	// the range shift before the keep predicate sees each instance.
+	shifted := newOccurrenceBuilderKeeping(e, window, func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+		return affected(id, source) && keep(start, end, id, source)
+	})
+	shiftedResult := e.occurrencesWith(master, shifted)
+	if !shiftedResult.Complete() {
+		return false, shiftedResult.Err
+	}
+	return len(shiftedResult.Instances) > 0, nil
 }

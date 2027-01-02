@@ -45,18 +45,36 @@ type Window struct {
 type occurrenceBuilder struct {
 	evaluator *Evaluator
 	window    Window
-	keep      func(start, end time.Time) bool
+	keep      func(start, end time.Time, id RecurrenceID, source *ical.Component) bool
 	stop      func(instant time.Time) bool
 	instances map[RecurrenceID]Instance
 	work      int
+	// master is the series master whose instances this builder generates;
+	// range shifts apply only to instances sourced from it.
+	master *ical.Component
+	// rangeShift is the RANGE=THISANDFUTURE adjustment of this series, or
+	// nil. disableRangeShift suppresses it for original-time evaluation.
+	rangeShift       *rangeShift
+	disableRangeShift bool
+}
+
+// rangeShift is a RANGE=THISANDFUTURE adjustment (RFC 5545 3.8.4.4): instances
+// whose recurrence identity is after rid are rescheduled by shift and get
+// timing as their duration. Identities themselves never change.
+type rangeShift struct {
+	rid    WallTime
+	shift  time.Duration
+	timing timing
 }
 
 func newOccurrenceBuilder(evaluator *Evaluator, window Window) *occurrenceBuilder {
 	return &occurrenceBuilder{
 		evaluator: evaluator,
 		window:    window,
-		keep:      window.overlaps,
-		stop:      window.stop,
+		keep: func(start, end time.Time, id RecurrenceID, source *ical.Component) bool {
+			return window.overlaps(start, end)
+		},
+		stop: window.stop,
 		instances: make(map[RecurrenceID]Instance),
 	}
 }
@@ -66,7 +84,7 @@ func newOccurrenceBuilder(evaluator *Evaluator, window Window) *occurrenceBuilde
 // only once an instance starts after the window end. Component predicates
 // with inclusive boundaries (RFC 4791 9.9 VTODO) can match an instance that
 // touches the window edge, which the generic overlap would prune.
-func newOccurrenceBuilderKeeping(evaluator *Evaluator, window Window, keep func(start, end time.Time) bool) *occurrenceBuilder {
+func newOccurrenceBuilderKeeping(evaluator *Evaluator, window Window, keep func(start, end time.Time, id RecurrenceID, source *ical.Component) bool) *occurrenceBuilder {
 	builder := newOccurrenceBuilder(evaluator, window)
 	builder.keep = keep
 	builder.stop = func(instant time.Time) bool {
@@ -108,7 +126,40 @@ func (b *occurrenceBuilder) resolve(wall WallTime, gap GapPolicy) (ResolvedValue
 	return b.evaluator.resolveWall(wall, gap)
 }
 
+// rangeAdjust returns the range shift applicable to an instance with the
+// given identity and source, or nil. Only master-sourced instances with an
+// identity after the range override's RECURRENCE-ID are affected; the range
+// override's own instance and separate override components are not.
+func (b *occurrenceBuilder) rangeAdjust(id RecurrenceID, source *ical.Component) *rangeShift {
+	if b.rangeShift == nil || source != b.master {
+		return nil
+	}
+	if !id.Wall.Naive().After(b.rangeShift.rid.Naive()) {
+		return nil
+	}
+	return b.rangeShift
+}
+
+// applyShift reschedules a resolved start by shift, recomputing the wall time
+// in the start's own form and zone so the identity form is preserved.
+func (b *occurrenceBuilder) applyShift(start ResolvedValue, shift time.Duration) (ResolvedValue, error) {
+	instant := start.Instant.Add(shift)
+	wall, err := b.evaluator.wallForInstant(instant, start.Wall.Form, start.Wall.TZID)
+	if err != nil {
+		return ResolvedValue{}, err
+	}
+	return ResolvedValue{Wall: wall, Instant: instant}, nil
+}
+
 func (b *occurrenceBuilder) add(start ResolvedValue, id RecurrenceID, source *ical.Component, duration timing) error {
+	if rs := b.rangeAdjust(id, source); rs != nil {
+		shifted, err := b.applyShift(start, rs.shift)
+		if err != nil {
+			return err
+		}
+		start = shifted
+		duration = rs.timing
+	}
 	if b.stop(start.Instant) {
 		return nil
 	}
@@ -116,7 +167,7 @@ func (b *occurrenceBuilder) add(start ResolvedValue, id RecurrenceID, source *ic
 	if err != nil {
 		return err
 	}
-	if !b.keep(start.Instant, end) {
+	if !b.keep(start.Instant, end, id, source) {
 		return nil
 	}
 	if _, exists := b.instances[id]; !exists {
@@ -160,7 +211,7 @@ func (e *Evaluator) Occurrences(component *ical.Component, window Window) Result
 // occurrencesKeeping is like Occurrences but keeps the instances satisfying
 // keep instead of the generic window overlap, so component predicates with
 // inclusive boundaries see instances that touch the window edge.
-func (e *Evaluator) occurrencesKeeping(component *ical.Component, window Window, keep func(start, end time.Time) bool) Result {
+func (e *Evaluator) occurrencesKeeping(component *ical.Component, window Window, keep func(start, end time.Time, id RecurrenceID, source *ical.Component) bool) Result {
 	return e.occurrencesWith(component, newOccurrenceBuilderKeeping(e, window, keep))
 }
 
@@ -229,9 +280,17 @@ func (e *Evaluator) occurrencesWith(component *ical.Component, builder *occurren
 	for _, wall := range exdates {
 		excluded[RecurrenceID{Wall: wall}] = struct{}{}
 	}
-	overrides, err := e.overridesFor(component, startWall)
+	overrides, rangeOv, err := e.overridesFor(component, startWall)
 	if err != nil {
 		return builder.result(err)
+	}
+	builder.master = component
+	if rangeOv != nil && !builder.disableRangeShift {
+		rs, err := e.computeRangeShift(builder, startWall, masterTiming, rangeOv)
+		if err != nil {
+			return builder.result(err)
+		}
+		builder.rangeShift = rs
 	}
 	ruleProp, err := singleProperty(component, ical.PropRecurrenceRule)
 	if err != nil {
@@ -375,7 +434,11 @@ func (e *Evaluator) expandRule(builder *occurrenceBuilder, component *ical.Compo
 		if start.Form == FormZoned && parsed.hasUntil && value.Instant.After(parsed.until.Naive()) {
 			return nil
 		}
-		if builder.stop(value.Instant) {
+		stopInstant := value.Instant
+		if rs := builder.rangeAdjust(RecurrenceID{Wall: wall}, component); rs != nil {
+			stopInstant = value.Instant.Add(rs.shift)
+		}
+		if builder.stop(stopInstant) {
 			return nil
 		}
 		validCount++
@@ -443,17 +506,62 @@ func (e *Evaluator) occurrencesSingle(component *ical.Component, builder *occurr
 	return builder.result(nil)
 }
 
-func (e *Evaluator) overridesFor(master *ical.Component, start WallTime) (map[RecurrenceID]*ical.Component, error) {
+// computeRangeShift derives the RANGE=THISANDFUTURE adjustment of a series:
+// the instant difference between the override's DTSTART and the original
+// start of its recurrence identity, plus the duration affected instances
+// inherit (the override's own timing, or the master's when it defines none).
+func (e *Evaluator) computeRangeShift(b *occurrenceBuilder, masterStart WallTime, masterTiming timing, ro *rangeOverride) (*rangeShift, error) {
+	if ro.rid.TZID != masterStart.TZID {
+		return nil, invalidValuef("range override RECURRENCE-ID zone does not match DTSTART")
+	}
+	overrideStartProp, err := singleProperty(ro.component, ical.PropDateTimeStart)
+	if err != nil {
+		return nil, err
+	}
+	overrideStartWall, err := ParseWallTime(overrideStartProp)
+	if err != nil {
+		return nil, err
+	}
+	if overrideStartWall.Form != masterStart.Form || overrideStartWall.TZID != masterStart.TZID {
+		return nil, invalidValuef("range override DTSTART form does not match the master")
+	}
+	originalStart, err := b.resolve(ro.rid, GapUsePreTransitionOffset)
+	if err != nil {
+		return nil, err
+	}
+	overrideStart, err := b.resolve(overrideStartWall, GapUsePreTransitionOffset)
+	if err != nil {
+		return nil, err
+	}
+	timing, custom, err := e.timingForComponent(ro.component, overrideStartWall)
+	if err != nil {
+		return nil, err
+	}
+	if !custom {
+		timing = masterTiming
+	}
+	return &rangeShift{rid: ro.rid, shift: overrideStart.Instant.Sub(originalStart.Instant), timing: timing}, nil
+}
+
+// rangeOverride is a RANGE=THISANDFUTURE override component with its
+// recurrence identity.
+type rangeOverride struct {
+	component *ical.Component
+	rid       WallTime
+}
+
+func (e *Evaluator) overridesFor(master *ical.Component, start WallTime) (map[RecurrenceID]*ical.Component, *rangeOverride, error) {
 	overrides := make(map[RecurrenceID]*ical.Component)
+	var rangeOv *rangeOverride
 	if e.object == nil {
-		return overrides, nil
+		return overrides, nil, nil
 	}
 	uid, err := master.Props.Text(ical.PropUID)
 	if err != nil {
-		return nil, invalidValuef("invalid UID: %v", err)
+		return nil, nil, invalidValuef("invalid UID: %v", err)
 	}
 	if uid == "" {
-		return overrides, nil
+		return overrides, nil, nil
 	}
 	for _, candidate := range e.object.Children {
 		if candidate == nil || candidate == master || candidate.Name != master.Name {
@@ -461,38 +569,70 @@ func (e *Evaluator) overridesFor(master *ical.Component, start WallTime) (map[Re
 		}
 		otherUID, err := candidate.Props.Text(ical.PropUID)
 		if err != nil {
-			return nil, invalidValuef("invalid UID: %v", err)
+			return nil, nil, invalidValuef("invalid UID: %v", err)
 		}
 		if otherUID != uid || candidate.Props.Get(ical.PropRecurrenceID) == nil {
 			continue
 		}
 		if err := validateRecurrenceRange(candidate); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if candidate.Props.Get(ical.PropRecurrenceRule) != nil || candidate.Props.Get(ical.PropRecurrenceDates) != nil {
-			return nil, statusErrorf(StatusUnsupported, "recurrence rules on an override are not implemented")
+			return nil, nil, statusErrorf(StatusUnsupported, "recurrence rules on an override are not implemented")
 		}
 		ridProp, err := singleProperty(candidate, ical.PropRecurrenceID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rid, err := ParseWallTime(ridProp)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if rid.Form != start.Form {
-			return nil, invalidValuef("override RECURRENCE-ID form does not match DTSTART")
+			return nil, nil, invalidValuef("override RECURRENCE-ID form does not match DTSTART")
 		}
 		id := RecurrenceID{Wall: rid}
 		if _, exists := overrides[id]; exists {
-			return nil, invalidValuef("duplicate override for recurrence %s", id.String())
+			return nil, nil, invalidValuef("duplicate override for recurrence %s", id.String())
 		}
 		if len(overrides) >= MaxRecurrenceInstances {
-			return nil, statusErrorf(StatusLimitExceeded, "override count exceeds %d instances", MaxRecurrenceInstances)
+			return nil, nil, statusErrorf(StatusLimitExceeded, "override count exceeds %d instances", MaxRecurrenceInstances)
+		}
+		if strings.EqualFold(ridProp.Params.Get(ical.ParamRange), "THISANDFUTURE") {
+			if rangeOv != nil {
+				return nil, nil, statusErrorf(StatusUnsupported, "multiple RANGE=THISANDFUTURE overrides are not supported")
+			}
+			if componentCancelled(candidate) {
+				return nil, nil, statusErrorf(StatusUnsupported, "cancelled RANGE=THISANDFUTURE overrides are not supported")
+			}
+			if candidate.Props.Get(ical.PropDateTimeStart) == nil {
+				return nil, nil, statusErrorf(StatusUnsupported, "RANGE=THISANDFUTURE override has no DTSTART")
+			}
+			rangeOv = &rangeOverride{component: candidate, rid: rid}
 		}
 		overrides[id] = candidate
 	}
-	return overrides, nil
+	return overrides, rangeOv, nil
+}
+
+// SeriesMaster returns the master component of override's recurrence series
+// among comps: the component with the same name and UID that carries no
+// RECURRENCE-ID. It returns nil for a standalone override.
+func SeriesMaster(comps []*ical.Component, override *ical.Component) *ical.Component {
+	uid, err := override.Props.Text(ical.PropUID)
+	if err != nil || uid == "" {
+		return nil
+	}
+	for _, candidate := range comps {
+		if candidate == override || candidate.Name != override.Name || candidate.Props.Get(ical.PropRecurrenceID) != nil {
+			continue
+		}
+		otherUID, err := candidate.Props.Text(ical.PropUID)
+		if err == nil && otherUID == uid {
+			return candidate
+		}
+	}
+	return nil
 }
 
 func (e *Evaluator) addOverrides(builder *occurrenceBuilder, masterStart WallTime, masterTiming timing, overrides map[RecurrenceID]*ical.Component) error {

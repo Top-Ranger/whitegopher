@@ -1,9 +1,11 @@
 # Phase 3 time handling: embedded zones and the full time-range matrix
 
 **Status: WP10.3 (zone API and observance parser), WP10.4 (lazy transition
-engine), WP10.5 (consumer/index integration), and WP10.6 (TZURL/Exchange
-hardening) are implemented — the selected zones-only slice is complete.
-WP10.0, WP10.1, WP10.2, and WP10.7 are deferred under “after that maybe”.
+engine), WP10.5 (consumer/index integration), WP10.6 (TZURL/Exchange
+hardening), WP10.1 (component/property matrix), and WP10.2 (recurrence matrix,
+strict expansion, limiting, and `THISANDFUTURE`) are implemented. WP10.0 (the
+external caldavtest fixture correction) is handled separately from this
+repository, and WP10.7 (final full-matrix conformance) remains open.
 The WP8 real-client gate remains open.**
 
 This document records the original proposal, the subsequent server comparison,
@@ -74,10 +76,10 @@ updated counts are recorded there, not here.
 | `vjournal-date-time`, `vjournal-date`, `vjournal-no-start` | **Implemented in WP10.1**: DATE-TIME instant, DATE one-day, authoritative no-DTSTART false | Implement DATE-TIME instant, DATE one-day, and authoritative no-DTSTART false semantics |
 | `vfreebusy-start-end`, `vfreebusy-periods`, `vfreebusy-no-periods`, `vfreebusy-duration-ignored` | **Implemented in WP10.1**: DTSTART+DTEND priority with inclusive DTEND boundary, FREEBUSY/DURATION ignored; otherwise periods | When DTSTART and DTEND exist, use them with the inclusive DTEND boundary and ignore FREEBUSY/DURATION; otherwise evaluate periods |
 | `valarm-absolute`, `valarm-relative-start`, `valarm-relative-end`, `valarm-repeat` | **Implemented in WP10.1**: absolute and START/END-relative triggers, all REPEAT occurrences with a bounded trigger count | Evaluate absolute and relative triggers and all REPEAT occurrences with work caps instead of failing open through unsupported occurrence expansion |
-| `property-dtstart`, `property-dtend`, `property-dtstamp`, `property-last-modified`, `property-due`, `property-completed`, `property-created`, `property-absent` | **Implemented in WP10.1** for raw values; per-instance recurring property matching remains WP10.2 scope | Verify raw and recurring property semantics; absent properties must remain absent |
+| `property-dtstart`, `property-dtend`, `property-dtstamp`, `property-last-modified`, `property-due`, `property-completed`, `property-created`, `property-absent` | **Implemented in WP10.1** for raw values; **per-instance recurring property matching implemented in WP10.2** | Verify raw and recurring property semantics; absent properties must remain absent |
 | `property-dtend-effective`, `property-due-effective` | **Implemented in WP10.1**: effective end derived from DTSTART+DURATION when the explicit property is absent | Derive the effective end from DTSTART+DURATION when the explicit property is absent |
-| `vevent-recurrence`, `vevent-recurrence-effective-end`, `vtodo-recurrence`, `vtodo-recurrence-effective-due`, `vjournal-recurrence` | Not reached; current fixtures also have the resource-model conflict below; WP10.2 scope | After fixture correction, verify master/override filtering, effective-property matching, expansion, and current-or-original limiting |
-| `vevent-recurrence-thisandfuture` | Not reached; same fixture conflict; WP10.2 scope | Implement range-wide rescheduling/duration inheritance and current-or-original limit impact |
+| `vevent-recurrence`, `vevent-recurrence-effective-end`, `vtodo-recurrence`, `vtodo-recurrence-effective-due`, `vjournal-recurrence` | **Implemented in WP10.2**: same-resource master/override filtering, per-instance effective-property matching, strict expansion, and current-or-original limiting, tested against the corrected single-resource model | After fixture correction, verify master/override filtering, effective-property matching, expansion, and current-or-original limiting |
+| `vevent-recurrence-thisandfuture` | **Implemented in WP10.2**: range-wide instant-difference rescheduling with timing inheritance, original identities, and original-or-shifted limit impact; multiple/cancelled/DTSTART-less range overrides remain typed unsupported and fail open | Implement range-wide rescheduling/duration inheritance and current-or-original limit impact |
 
 ### Existing DST passes are not arbitrary-zone evidence
 
@@ -284,7 +286,7 @@ capture remains a WP8 client-testing activity.
 
 WP10.1 implemented the non-recurrence part of §6.1 as `Evaluator.MatchComponent`,
 `Evaluator.MatchAlarm`, and `Evaluator.MatchProperty` in
-`internal/icaltime/match.go`; §6.2-§6.4 remain WP10.2 scope.
+`internal/icaltime/match.go`; WP10.2 implemented §6.2-§6.4 as recorded below.
 
 ### 6.1 Typed component and property predicates
 
@@ -311,6 +313,8 @@ triggers with a bounded work count.
 
 ### 6.2 Recurrence expansion and property matching
 
+**Implemented in WP10.2.** The design below is current behavior:
+
 Evaluate the master and overrides in one object as one recurrence set. Apply
 EXDATE, moved/cancelled overrides, exact versus nominal duration inheritance,
 and wall-form recurrence identity before matching. Property filters for
@@ -323,7 +327,9 @@ does not claim all RFC 5545 recurrence forms merely because the matrix passes.
 
 ### 6.3 Strict expansion
 
-For deferred strict expansion, if later approved:
+**Implemented in WP10.2.** The output rules below are current behavior and
+changed WP9 output and its tests; the change is client-visible and was
+reviewed as such in the WP10.2 pull request:
 
 - emit only instances matching the same component-aware predicate as filtering;
 - remove RRULE, RDATE, EXRULE, and EXDATE from expanded instances;
@@ -334,10 +340,12 @@ For deferred strict expansion, if later approved:
   original identity on every subsequent or overridden instance;
 - return original bytes if any required evaluation is incomplete.
 
-Update WP9 tests that currently require the opposite output. Record this as a
-client-visible correction in the PR and release notes.
+The WP9 tests that required the opposite output were updated in WP10.2, and
+the correction is recorded as client-visible in the WP10.2 pull request.
 
 ### 6.4 Limiting and `THISANDFUTURE`
+
+**Implemented in WP10.2.** The rules below are current behavior:
 
 Limiting retains the master and every override whose current or original
 scheduled time affects the window. For `RANGE=THISANDFUTURE`:
@@ -350,15 +358,20 @@ scheduled time affects the window. For `RANGE=THISANDFUTURE`:
   impacts the requested window;
 - preserve the original component and RANGE parameter in limited output.
 
-Add DST, fold/gap, cancelled override, separate later override, open-window,
-and work-cap tests. Unsupported complex range forms remain incomplete and
-retained rather than silently misexpanded.
+DST, fold/gap, cancelled override, separate later override, open-window, and
+work-cap tests were added in WP10.2 (`internal/icaltime/range_test.go`,
+`internal/icaltime/match_recurrence_test.go`,
+`internal/dav/time_range_recurrence_matrix_test.go`). Unsupported complex
+range forms remain incomplete and retained rather than silently misexpanded.
 
 ## 7. Index and client consequences
 
-For the selected slice, change `CurrentIndexVersion` from **2 to 3** in WP10.5
-when persisted occurrence bounds change. Keep it at 3 if deferred WP10 packages
-are approved later. Embedded rules can change bounds even for an IANA-named
+WP10.5 changed `CurrentIndexVersion` from **2 to 3** when persisted occurrence
+bounds changed. The matrix packages kept the index version at **3**: WP10.1
+changed only predicate semantics, and WP10.2 gives range-overridden objects
+`NULL` bounds, which is safe without a bump because range overrides were
+rejected at PUT validation before WP10.2, so no existing row carries computed
+bounds for them. Embedded rules can change bounds even for an IANA-named
 zone; deferred VTODO/property semantics can also change which objects need
 authoritative bounds. Version-mismatch rows must remain candidates and the
 existing backfill must reindex older rows. Add MariaDB integration evidence; a
@@ -373,12 +386,14 @@ Selected-slice client-visible consequences are:
 - `TZURL` is not fetched, and real-client behavior remains unverified until
   WP8 testing is performed.
 
-If the deferred matrix packages are approved later, their separate
-client-visible consequences are:
+The matrix packages (WP10.1/WP10.2, now implemented) added these separate
+client-visible consequences:
 
-- exact-boundary filter result sets change to the RFC predicates;
-- strict expansion output changes to UTC DATE-TIME values, removes zone
-  references, and omits the initial recurrence ID.
+- exact-boundary filter result sets changed to the RFC predicates;
+- strict expansion output changed to UTC DATE-TIME values, removes zone
+  references, and omits the initial recurrence ID;
+- floating DATE-TIME values no longer retain their floating form in expanded
+  output, and nonrecurring components outside the expand window are dropped.
 
 ## 8. Work packages and estimate
 
@@ -390,7 +405,7 @@ ranged because 34 profiles have not yet executed.
 |---|---|---:|
 | **10.0 External fixture prerequisite** | Correct caldavtest recurrence resources and expected hrefs; confirm the revised matrix reaches all profiles. No push or PR to caldavtest is assumed; the correction must be supplied separately | External dependency |
 | **10.1 Component/property matrix** | Implement VTODO, VJOURNAL, VFREEBUSY, VALARM, raw/effective property predicates and focused tests; full matrix checkpoint recorded | 4-7 days | **Done** (focused server tests mirror every non-recurrence profile; the external checkpoint is run separately) |
-| **10.2 Recurrence matrix** | After 10.0, finish same-resource override filtering, strict expansion, limiting, effective recurrence properties, and THISANDFUTURE | 4-7 days |
+| **10.2 Recurrence matrix** | After 10.0, finish same-resource override filtering, strict expansion, limiting, effective recurrence properties, and THISANDFUTURE | 4-7 days | **Done** (implemented and tested against the corrected single-resource model; the external checkpoint follows the fixture correction) |
 | **10.3 Zone API and observance parser** | Introduce the zone interface, parse/validate observances, implement onset generation and fixed/IANA adapters with tests | 3-5 days |
 | **10.4 Transition engine** | Add lazy historical/open-ended lookup, folds/gaps, coverage status, deterministic caches, and adversarial caps | 5-8 days |
 | **10.5 Consumer/index integration** | Connect query, index, existing expansion, free/busy, scheduling and sharing; bump index to 3; prove backfill and host independence; strict output remains in 10.2 | 3-5 days |
@@ -435,19 +450,18 @@ Targeted verification for WP10.3-WP10.6 includes:
   **Not run** unless separately executed with exact client/OS versions and
   evidence.
 
-### 9.2 Deferred full-matrix scope
+### 9.2 Remaining full-matrix scope
 
-If WP10.0-WP10.2 and WP10.7 are approved later, their completion additionally
-requires:
+WP10.1 and WP10.2 are implemented with focused server tests for every matrix
+profile and separate review of strict expansion's client-visible output
+changes. The remaining WP10.0/WP10.7 completion additionally requires:
 
-- The external recurrence-fixture correction before recurrence-matrix work.
-- Focused server tests for every matrix profile so a stop-at-first-error harness
-  cannot hide unreviewed behavior.
-- A full `19d.26` checkpoint after each package, with exact
+- The external recurrence-fixture correction (WP10.0, handled separately)
+  before the external recurrence-matrix checkpoint.
+- A full `19d.26` checkpoint, with exact
   passed/skipped/failed/not-reached counts. Remove the CI exclusion and require
   an explicit PASS only when the complete required profile passes.
-- Separate review of strict expansion's client-visible output changes and the
-  final MariaDB/race/static/conformance release evidence.
+- The final MariaDB/race/static/conformance release evidence (WP10.7).
 
 ## 10. Server comparison and recommendations
 
@@ -517,16 +531,18 @@ current implementation already satisfies it.
 
 ### 10.3 Scope decision
 
-The selected scope is **less than full phase 3, and not more**. After the WP8
-real-client gate, do **WP10.3-WP10.6 plus targeted verification**. WP10.0,
-WP10.1, WP10.2, and WP10.7 are **after that maybe**. This keeps embedded-zone
+The scope selected at that gate was **less than full phase 3, and not more**.
+After the WP8 real-client gate, do **WP10.3-WP10.6 plus targeted verification**;
+WP10.0, WP10.1, WP10.2, and WP10.7 were **after that maybe** at that point
+(WP10.1 and WP10.2 were approved and implemented later, see section 11). This
+kept embedded-zone
 correctness independent of the blocked recurrence fixtures and the much broader
 component/property matrix.
 
-The selection does not add cross-resource recurrence support, TZURL retrieval,
+The selection did not add cross-resource recurrence support, TZURL retrieval,
 a runtime timezone service, or a new timezone dependency. Strict expansion and
-full-matrix conformance remain deferred rather than being smuggled into the
-zones-only slice.
+full-matrix conformance were deferred at that gate rather than being smuggled
+into the zones-only slice.
 
 ## 11. Decision record
 
@@ -546,3 +562,22 @@ prefilter; the occurrence-index version stays 3. Recurrence profiles,
 strict expansion, limiting, and `THISANDFUTURE` remain **WP10.2** scope after
 the external fixture correction, and WP10.7 remains the final conformance
 gate. The WP8 real-client gate remains first.
+
+The user then approved **WP10.2** without waiting for the external fixture
+correction, accepting the corrected single-resource recurrence model (RFC 4791
+§4.1) as the test target while the caldavtest fix is finished independently.
+WP10.2 implemented same-resource override filtering, per-instance effective
+property matching, strict expansion (RFC 4791 §9.6.5), limiting
+(§9.6.6), and `RANGE=THISANDFUTURE` (RFC 5545 §3.8.4.4) with the DST, fold/gap,
+cancelled-override, separate-later-override, open-window, and work-cap tests
+required by §6.4. Strict expansion's output changes are client-visible: UTC
+DATE-TIME values without zone references, no recurrence properties, no
+RECURRENCE-ID on the initial instance, floating values converted through the
+selected fallback, and nonrecurring components outside the expand window
+dropped; the WP9 tests requiring the opposite output were updated. Multiple,
+cancelled, or DTSTART-less range overrides remain typed unsupported and fail
+open, retained rather than silently misexpanded. Range-overridden objects
+receive `NULL` occurrence bounds and the index version stays 3 because range
+overrides were rejected at PUT validation before WP10.2. WP10.0 (the external
+fixture correction) is handled separately, and WP10.7 remains the final
+conformance gate. The WP8 real-client gate remains first.

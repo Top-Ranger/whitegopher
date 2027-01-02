@@ -625,6 +625,15 @@ func occurrenceBounds(cal *ical.Calendar, comps []*ical.Component) (first, last 
 		if c.Name == ical.CompFreeBusy {
 			return sql.NullInt64{}, sql.NullInt64{}
 		}
+		// RANGE=THISANDFUTURE overrides reschedule later instances, so
+		// bounds stored before that support existed could miss shifted
+		// matches; keep such objects candidates for every query instead of
+		// bumping the index version.
+		for _, rid := range c.Props.Values(ical.PropRecurrenceID) {
+			if rid.Params.Get(ical.ParamRange) != "" {
+				return sql.NullInt64{}, sql.NullInt64{}
+			}
+		}
 		if c.Props.Get(ical.PropRecurrenceID) != nil && hasRecurrenceMaster(comps, c) {
 			continue
 		}
