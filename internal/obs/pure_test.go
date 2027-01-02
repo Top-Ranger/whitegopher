@@ -88,6 +88,7 @@ func TestCalendarQueryMetrics(t *testing.T) {
 		Incomplete: map[string]int{
 			"unsupported":    2,
 			"limit-exceeded": 1,
+			"zone-coverage":  3,
 			"Custom/Secret":  50,
 		},
 		Duration: 15 * time.Millisecond,
@@ -103,6 +104,7 @@ func TestCalendarQueryMetrics(t *testing.T) {
 		`whitegopher_calendar_query_incomplete_evaluations_total{status="unsupported"} 2`,
 		`whitegopher_calendar_query_incomplete_evaluations_total{status="limit-exceeded"} 1`,
 		`whitegopher_calendar_query_incomplete_evaluations_total{status="invalid-value"} 0`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="zone-coverage"} 3`,
 		`whitegopher_calendar_query_incomplete_evaluations_total{status="error"} 0`,
 		`whitegopher_calendar_query_evaluation_duration_seconds_bucket{le="+Inf"} 2`,
 		`whitegopher_calendar_query_evaluation_duration_seconds_count 2`,

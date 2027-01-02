@@ -131,10 +131,18 @@ func resolveWallWithZone(wall WallTime, zone Zone, gap GapPolicy) (time.Time, er
 	}
 	exact := make([]time.Time, 0, 2)
 	var after *candidate
+	coverageErr := false
 	for _, offset := range offsets {
 		instant := naive.Add(-time.Duration(offset) * time.Second).UTC()
 		localWall, err := zone.WallAt(instant)
 		if err != nil {
+			// A candidate that maps outside the zone's covered interval is
+			// not a valid mapping; skip it rather than aborting the whole
+			// resolution. Other candidates may still map exactly.
+			if StatusOf(err) == StatusZoneCoverage {
+				coverageErr = true
+				continue
+			}
 			return time.Time{}, err
 		}
 		delta := localWall.Naive().Sub(naive)
@@ -154,6 +162,13 @@ func resolveWallWithZone(wall WallTime, zone Zone, gap GapPolicy) (time.Time, er
 	}
 	if after != nil {
 		return after.instant, nil
+	}
+	if coverageErr {
+		return time.Time{}, &EvalError{
+			Status: StatusZoneCoverage,
+			TZID:   zone.Name(),
+			Err:    errZoneCoverage(zone.Name(), naive),
+		}
 	}
 	return time.Time{}, invalidValuef("cannot resolve wall time %s in zone %q", wall.String(), zone.Name())
 }

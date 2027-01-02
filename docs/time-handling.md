@@ -2,14 +2,14 @@
 
 **Current status:** the shared evaluator described here is implemented in
 filtering, occurrence indexing, expansion, recurrence/period limiting,
-free/busy, and scheduling. **WP10.3 (zone API and observance parser) is
-implemented**: embedded `VTIMEZONE` observances are parsed and evaluated
-through an internal `Zone` interface, embedded definitions take precedence over
-IANA/Windows names, and the occurrence index version is 3. WP10.4 (lazy
-transition engine with deterministic caches), WP10.5 (consumer/index
-integration), and WP10.6 (TZURL/Exchange hardening) remain selected for the
-roadmap. Real-client verification remains open. The other WP10 packages are
-**after that maybe**.
+free/busy, and scheduling. **WP10.3 (zone API and observance parser) and
+WP10.4 (lazy transition engine) are implemented**: embedded `VTIMEZONE`
+observances are parsed and evaluated through an internal `Zone` interface with
+a lazy, prefix-deterministic onset cache, embedded definitions take precedence
+over IANA/Windows names, and the occurrence index version is 3. WP10.5
+(consumer/index integration) and WP10.6 (TZURL/Exchange hardening) remain
+selected for the roadmap. Real-client verification remains open. The other
+WP10 packages are **after that maybe**.
 
 This document describes current behavior and the reasons for the design. It is
 not an implementation roadmap. The selected zones-only slice, deferred matrix
@@ -113,6 +113,40 @@ Consumer behavior for incomplete evaluation is deliberate:
   busy period.
 
 These are compatibility behaviors, not claims of full RFC conformance.
+
+### 2.4 Lazy transition engine (WP10.4)
+
+Embedded zones generate onsets lazily through a k-way merge across
+per-observance cursors. Each cursor merges its observance's three onset
+sources (DTSTART, RRULE, local RDATE) into one sorted stream; RRULE onsets are
+pulled from the iterator one buffered head at a time, with the observance's
+UTC-inclusive UNTIL and COUNT enforced against the calculated onset instant.
+
+- **Lazy extension.** A lookup extends the cached onset prefix only far enough
+  to answer the requested instant, then binary-searches the cache. An
+  open-ended rule is never materialized in full; a lookup near DTSTART pays
+  only for the prefix it needs.
+- **Prefix-deterministic cache.** The cache is an append-only sorted prefix of
+  the merged onset stream. Request order never changes an authoritative
+  answer: looking up a later instant first and then an earlier one returns the
+  same earlier answer as the reverse order.
+- **Sticky exhaustion.** Once a zone exceeds its onset budget, hits the shared
+  iterator-work budget, or finds conflicting onsets, it keeps a sticky error
+  and remains incomplete for all subsequent lookups rather than producing
+  order-dependent answers.
+- **Finite rules exhaust.** When every cursor is consumed, the zone is marked
+  exhausted and further lookups perform no work.
+- **Bounded work.** Per-zone caps cover observance count and cached onsets
+  (`MaxZoneOnsets`, aligned to `MaxRecurrenceInstances`); a per-evaluator
+  counter caps total RRULE iterator steps across all embedded zones
+  (`MaxZoneWorkPerEvaluator`, aligned to `MaxRecurrenceWorkPerObject`). Zones
+  whose onsets come only from DTSTART/RDATE perform no iterator work and are
+  unaffected by the iterator budget.
+- **Coverage-aware wall resolution.** Wall-time resolution skips candidate
+  offsets that map outside the zone's covered interval instead of aborting;
+  when every candidate falls outside coverage the result is `zone-coverage`.
+  Fold and gap policies are unchanged: the earliest instant wins a fold, and
+  `GapUsePreTransitionOffset` applies the offset from before the transition.
 
 ## 3. Component architecture
 
@@ -392,7 +426,7 @@ implemented. The current code has these explicit boundaries:
 
 | Area | Current code behavior |
 |---|---|
-| Arbitrary embedded zones | **Implemented in WP10.3.** STANDARD/DAYLIGHT observance transitions are evaluated through the `Zone` interface with DTSTART, RRULE (supported subset), and RDATE onsets. Embedded definitions take precedence over IANA/Windows names. Lazy transition caches, deterministic bounded caches, and adversarial caps beyond the per-zone onset limit are WP10.4 work. |
+| Arbitrary embedded zones | **Implemented in WP10.3/WP10.4.** STANDARD/DAYLIGHT observance transitions are evaluated through the `Zone` interface with DTSTART, RRULE (supported subset), and RDATE onsets via a lazy, prefix-deterministic transition cache with per-zone and per-evaluator work caps. Embedded definitions take precedence over IANA/Windows names. |
 | Component time-range matrix | Generic occurrence-span overlap is used instead of every component-specific RFC 4791 §9.9 predicate. The confirmed `vtodo-start-duration/start-at-end` case fails because the VTODO effective-DUE boundary is inclusive. |
 | Property time ranges | Filters resolve literal properties. Effective DTEND/DUE from DURATION and recurrence-wide effective-property matching are not implemented. |
 | VFREEBUSY component filtering | The filter evaluates FREEBUSY periods. It does not implement the RFC priority for DTSTART+DTEND when both are present. |
@@ -461,13 +495,14 @@ compatibility matrix, work packages, and estimate. The user selected
 **WP10.3-WP10.6 plus targeted verification** for the roadmap after the WP8
 real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are **after that maybe**.
 
-**WP10.3 (zone API and observance parser) is implemented.** The `Zone`
-interface, observance parser, onset generation, fixed/IANA/embedded adapters,
-embedded-definition precedence, `zone-coverage` status, and index version 3 are
-current behavior. WP10.4 (lazy historical/open-ended transition engine with
-deterministic bounded caches and adversarial caps), WP10.5 (consumer/index
-integration and backfill evidence), and WP10.6 (no-network TZURL tests,
-territory-divergent Exchange fixtures, metrics, documentation) remain.
+**WP10.3 (zone API and observance parser) and WP10.4 (lazy transition engine)
+are implemented.** The `Zone` interface, observance parser, onset generation,
+fixed/IANA/embedded adapters, embedded-definition precedence, `zone-coverage`
+status, index version 3, and the lazy prefix-deterministic transition cache
+with sticky exhaustion and per-zone/per-evaluator work caps are current
+behavior. WP10.5 (consumer/index integration and MariaDB backfill evidence)
+and WP10.6 (no-network TZURL tests, territory-divergent Exchange fixtures,
+remaining metrics and documentation) remain.
 
 The expansion behavior in section 7.1 is unchanged; strict expansion output
 remains deferred under WP10.2.

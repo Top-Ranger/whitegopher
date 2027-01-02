@@ -31,6 +31,11 @@ type Evaluator struct {
 	// MaxRecurrenceWorkPerObject so one object cannot exceed the per-object
 	// work cap by spreading recurrence rules across many components.
 	workCount int
+	// zoneWork tracks total observance-iterator steps across all embedded
+	// zones of this evaluator. It enforces MaxZoneWorkPerEvaluator so one
+	// object cannot exceed the per-object work cap by spreading
+	// high-frequency observance rules across many zones.
+	zoneWork int
 }
 
 func SelectFallback(query, collection *Fallback) *Fallback {
@@ -64,6 +69,7 @@ func NewEvaluator(object *ical.Calendar, fallback *Fallback) (*Evaluator, error)
 			if _, exists := evaluator.zones[definition.tzid]; exists {
 				return nil, invalidValuef("duplicate VTIMEZONE TZID %q", definition.tzid)
 			}
+			evaluator.wireZoneWork(definition)
 			evaluator.zones[definition.tzid] = definition
 		}
 	}
@@ -72,9 +78,18 @@ func NewEvaluator(object *ical.Calendar, fallback *Fallback) (*Evaluator, error)
 		if err != nil {
 			return nil, err
 		}
+		evaluator.wireZoneWork(definition)
 		evaluator.fallback = definition
 	}
 	return evaluator, nil
+}
+
+// wireZoneWork connects an embedded zone's iterator-work charging to the
+// evaluator's shared per-object budget.
+func (e *Evaluator) wireZoneWork(definition *zoneDefinition) {
+	if definition.embedded != nil {
+		definition.embedded.evalWork = &e.zoneWork
+	}
 }
 
 func (e *Evaluator) Resolve(prop *ical.Prop) (ResolvedValue, error) {
