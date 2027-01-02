@@ -93,6 +93,10 @@ func TestOccurrenceBoundsConservativeNulls(t *testing.T) {
 		"DTSTART:20260301T100000Z", "DTSTART;VALUE=DATE:20260301",
 		"DTEND:20260301T110000Z", "DTEND;VALUE=DATE:20260302").Replace(base)
 	unknown := string(zonedEvent("Custom/Unknown", "20260301T100000", "20260301T110000", ""))
+	// An embedded zone whose first onset lies after the event leaves the
+	// value outside the zone's covered interval (zone-coverage).
+	lateZone := "BEGIN:VTIMEZONE\r\nTZID:Custom/Late\r\nBEGIN:STANDARD\r\nDTSTART:20300101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+1000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+	coverage := strings.Replace(string(zonedEvent("Custom/Late", "20260301T100000", "20260301T110000", "")), "BEGIN:VEVENT", lateZone+"BEGIN:VEVENT", 1)
 	tests := []struct {
 		name string
 		data []byte
@@ -100,6 +104,7 @@ func TestOccurrenceBoundsConservativeNulls(t *testing.T) {
 		{"floating", []byte(floating)},
 		{"date", []byte(date)},
 		{"unknown zone", []byte(unknown)},
+		{"zone coverage", []byte(coverage)},
 		{"unsupported period", ev("RDATE;VALUE=PERIOD:20260302T100000Z/20260302T110000Z\r\n")},
 		{"cap exceeded", ev("RRULE:FREQ=DAILY;COUNT=10001\r\n")},
 	}
@@ -194,4 +199,54 @@ func TestCalendarXComponentIdentity(t *testing.T) {
 	if _, bad := Calendar(noUID, []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
 		t.Errorf("vevent without uid: got %q, want <C:valid-calendar-data/>", bad)
 	}
+}
+
+// indexTestDSTZone is an embedded US-style DST zone: daylight from the second
+// Sunday of March (-0500 -> -0400), standard from the first Sunday of
+// November (-0400 -> -0500), both open-ended yearly rules.
+func indexTestDSTZone(tzid string) string {
+	return "BEGIN:VTIMEZONE\r\nTZID:" + tzid + "\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:20000312T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20001105T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+}
+
+// TestOccurrenceBoundsEmbeddedZone proves that occurrence bounds are computed
+// from an embedded custom zone's observances. Before WP10.3 a custom TZID was
+// unknown and the object received NULL bounds; it now receives authoritative
+// bounds derived from the embedded rules.
+func TestOccurrenceBoundsEmbeddedZone(t *testing.T) {
+	data := strings.Replace(string(zonedEvent("Custom/DST", "20260307T090000", "20260307T100000", "RRULE:FREQ=DAILY;COUNT=4\r\n")),
+		"BEGIN:VEVENT", indexTestDSTZone("Custom/DST")+"BEGIN:VEVENT", 1)
+	p, bad := Calendar([]byte(data), []string{"VEVENT"})
+	if bad != "" {
+		t.Fatal(bad)
+	}
+	if p.TimeIndexVersion != CurrentIndexVersion {
+		t.Fatalf("version = %d, want %d", p.TimeIndexVersion, CurrentIndexVersion)
+	}
+	// 2026-03-07 is before the 2026-03-08 spring transition (standard -0500);
+	// 03-08 through 03-10 are daylight (-0400). Starts: 03-07 14:00 UTC,
+	// 03-08..10 13:00 UTC. The last end is 03-10 10:00 local = 14:00 UTC.
+	requireBounds(t, p,
+		time.Date(2026, 3, 7, 14, 0, 0, 0, time.UTC),
+		time.Date(2026, 3, 10, 14, 0, 0, 0, time.UTC))
+}
+
+// TestOccurrenceBoundsEmbeddedPrecedesIANA proves that bounds follow the
+// embedded definition even when the TZID is a well-known IANA name whose
+// vendored rules disagree. The embedded rules here specify a fixed +0900.
+func TestOccurrenceBoundsEmbeddedPrecedesIANA(t *testing.T) {
+	zone := "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:STANDARD\r\nDTSTART:20200101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+	data := strings.Replace(string(zonedEvent("America/New_York", "20260301T100000", "20260301T110000", "")),
+		"BEGIN:VEVENT", zone+"BEGIN:VEVENT", 1)
+	p, bad := Calendar([]byte(data), []string{"VEVENT"})
+	if bad != "" {
+		t.Fatal(bad)
+	}
+	// Embedded +0900: 10:00-11:00 local = 01:00-02:00 UTC. The vendored IANA
+	// rules would give 15:00-16:00 UTC (standard -0500 in March).
+	requireBounds(t, p,
+		time.Date(2026, 3, 1, 1, 0, 0, 0, time.UTC),
+		time.Date(2026, 3, 1, 2, 0, 0, 0, time.UTC))
 }

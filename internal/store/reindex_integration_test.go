@@ -262,6 +262,64 @@ func TestReindexTimeIndexConcurrentWrite(t *testing.T) {
 	}
 }
 
+// TestReindexTimeIndexEmbeddedZoneBounds proves the WP10.5 index integration:
+// an object whose embedded custom zone was unknown under the previous index
+// version (NULL bounds) is reindexed by backfill to the current version with
+// authoritative bounds derived from the embedded observances, and the stale
+// version-mismatch row remains a query candidate in the meantime.
+func TestReindexTimeIndexEmbeddedZoneBounds(t *testing.T) {
+	st := storetest.New(t)
+	collection := newCollection(t, st, "alice")
+	zone := "BEGIN:VTIMEZONE\r\nTZID:Custom/DST\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:20000312T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20001105T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+	event := "BEGIN:VEVENT\r\nUID:embedded\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"DTSTART;TZID=Custom/DST:20260307T090000\r\nDTEND;TZID=Custom/DST:20260307T100000\r\n" +
+		"RRULE:FREQ=DAILY;COUNT=4\r\nEND:VEVENT\r\n"
+	data := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n" + zone + event + "END:VCALENDAR\r\n")
+
+	// Current semantics evaluate the embedded rules: 03-07 is standard
+	// (-0500), 03-08..10 are daylight (-0400).
+	wantFirst := reindexBound(time.Date(2026, 3, 7, 14, 0, 0, 0, time.UTC).Unix())
+	wantLast := reindexBound(time.Date(2026, 3, 10, 14, 0, 0, 0, time.UTC).Unix())
+	parsed, bad := index.Calendar(data, []string{"VEVENT"})
+	if bad != "" {
+		t.Fatal(bad)
+	}
+	if parsed.First != wantFirst || parsed.Last != wantLast {
+		t.Fatalf("embedded bounds = %+v/%+v, want %+v/%+v", parsed.First, parsed.Last, wantFirst, wantLast)
+	}
+
+	// Simulate a row written under the previous index version, when the custom
+	// zone was unknown and the bounds were NULL.
+	const oldVersion = 2
+	object := putReindexObject(t, st, collection, "embedded.ics", data, oldVersion, sql.NullInt64{}, sql.NullInt64{})
+	requireReindexMetadata(t, st, collection.ID, object.URI, oldVersion, sql.NullInt64{}, sql.NullInt64{})
+
+	// The version-mismatch row remains a candidate for a window that only the
+	// embedded-zone bounds would satisfy.
+	from, to := wantFirst.Int64, wantLast.Int64
+	objects, err := st.QueryObjects(collection.ID, "VEVENT", &from, &to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, o := range objects {
+		if o.URI == object.URI {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("version-mismatch embedded-zone row was not a query candidate")
+	}
+
+	// Backfill reindexes the stale row to the current version with the
+	// embedded-zone bounds.
+	runReindexPass(t, st, 10)
+	requireReindexMetadata(t, st, collection.ID, object.URI, index.CurrentIndexVersion, wantFirst, wantLast)
+}
+
 func TestRunTimeIndexReindexerStartsAndStops(t *testing.T) {
 	st := storetest.New(t)
 	collection := newCollection(t, st, "alice")

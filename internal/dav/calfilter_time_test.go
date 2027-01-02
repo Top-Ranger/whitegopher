@@ -26,6 +26,23 @@ func filterTestZone(tzid, offset string) string {
 	return "BEGIN:VTIMEZONE\r\nTZID:" + tzid + "\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:" + offset + "\r\nTZOFFSETTO:" + offset + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
 }
 
+// filterTestObservanceZone builds a single-observance embedded zone with a
+// controllable onset and distinct from/to offsets.
+func filterTestObservanceZone(tzid, kind, dtstart, from, to string) string {
+	return "BEGIN:VTIMEZONE\r\nTZID:" + tzid + "\r\nBEGIN:" + kind + "\r\nDTSTART:" + dtstart +
+		"\r\nTZOFFSETFROM:" + from + "\r\nTZOFFSETTO:" + to + "\r\nEND:" + kind + "\r\nEND:VTIMEZONE\r\n"
+}
+
+// filterTestDSTZone builds an embedded US-style DST zone: daylight from the
+// second Sunday of March (-0500 -> -0400), standard from the first Sunday of
+// November (-0400 -> -0500), both open-ended yearly rules.
+func filterTestDSTZone(tzid string) string {
+	return "BEGIN:VTIMEZONE\r\nTZID:" + tzid + "\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:20000312T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20001105T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+}
+
 func filterTestFallback(t *testing.T, data string) *icaltime.Fallback {
 	t.Helper()
 	calendar, err := index.Parse([]byte(data))
@@ -273,6 +290,7 @@ func TestCalendarFilterCancelledOverride(t *testing.T) {
 func TestCalendarFilterFailsOpen(t *testing.T) {
 	for _, test := range []struct {
 		name  string
+		zone  string
 		event string
 	}{
 		{
@@ -287,9 +305,14 @@ func TestCalendarFilterFailsOpen(t *testing.T) {
 			name:  "limit exceeded",
 			event: filterTestEvent(":20260101T000000Z", ":20260101T010000Z", "RRULE:FREQ=DAILY;COUNT=10001\r\n"),
 		},
+		{
+			name:  "zone coverage",
+			zone:  filterTestObservanceZone("Custom/Late", "STANDARD", "20300101T000000", "+0900", "+1000"),
+			event: filterTestEvent(";TZID=Custom/Late:20260701T120000", ";TZID=Custom/Late:20260701T130000", ""),
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			data := filterTestCalendar(test.event)
+			data := filterTestCalendar(test.zone + test.event)
 			if !matchFilterTestRange(t, data, nil, "20270101T000000Z", "20270102T000000Z") {
 				t.Fatal("incomplete evaluation did not fail open")
 			}
@@ -341,5 +364,108 @@ func TestCalendarFilterPropertyTimeRange(t *testing.T) {
 	filter := propFilter{Name: ical.PropDateTimeStart, TimeRange: &timeRange{Start: "20270101T000000Z", End: "20270102T000000Z"}}
 	if !matchProp(calendar.Children[0], filter, evaluator) {
 		t.Fatal("unknown property zone did not fail open")
+	}
+}
+
+// TestCalendarFilterEmbeddedZoneEvaluated proves that filtering evaluates an
+// embedded custom zone's observances rather than treating the TZID as unknown
+// (which would fail open and match every window) or as UTC. The event starts
+// 2026-07-01 12:00 in a custom DST zone whose July offset is -0400, i.e.
+// 16:00 UTC.
+func TestCalendarFilterEmbeddedZoneEvaluated(t *testing.T) {
+	data := filterTestCalendar(
+		filterTestDSTZone("Custom/DST"),
+		filterTestEvent(";TZID=Custom/DST:20260701T120000", ";TZID=Custom/DST:20260701T130000", ""),
+	)
+	// 16:00-17:00 UTC contains the event; 11:00-13:00 UTC does not. An
+	// unknown zone would fail open and match both; a UTC reading would match
+	// only the second.
+	if !matchFilterTestRange(t, data, nil, "20260701T150000Z", "20260701T170000Z") {
+		t.Fatal("embedded-zone event did not match its resolved UTC window")
+	}
+	if matchFilterTestRange(t, data, nil, "20260701T110000Z", "20260701T130000Z") {
+		t.Fatal("embedded-zone event matched a window that only a UTC/unknown reading would match")
+	}
+	// Winter offset is -0500: 2026-01-15 12:00 local = 17:00 UTC.
+	winter := filterTestCalendar(
+		filterTestDSTZone("Custom/DST"),
+		filterTestEvent(";TZID=Custom/DST:20260115T120000", ";TZID=Custom/DST:20260115T130000", ""),
+	)
+	if !matchFilterTestRange(t, winter, nil, "20260115T160000Z", "20260115T180000Z") {
+		t.Fatal("embedded-zone winter event did not match its resolved UTC window")
+	}
+	if matchFilterTestRange(t, winter, nil, "20260115T150000Z", "20260115T160000Z") {
+		t.Fatal("embedded-zone winter event matched the daylight-offset window")
+	}
+}
+
+// TestCalendarFilterEmbeddedZonePrecedesIANA proves that an embedded
+// definition wins over an IANA name. The zone is named America/New_York but
+// its embedded observances specify +0900/+1000, deliberately diverging from
+// the vendored IANA rules (-0500/-0400).
+func TestCalendarFilterEmbeddedZonePrecedesIANA(t *testing.T) {
+	zone := "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20260101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:20260401T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+1000\r\nEND:DAYLIGHT\r\n" +
+		"END:VTIMEZONE\r\n"
+	data := filterTestCalendar(
+		zone,
+		filterTestEvent(";TZID=America/New_York:20260701T120000", ";TZID=America/New_York:20260701T130000", ""),
+	)
+	// Embedded July offset +1000: 12:00 local = 02:00 UTC. The IANA
+	// approximation would give 16:00 UTC.
+	if !matchFilterTestRange(t, data, nil, "20260701T010000Z", "20260701T030000Z") {
+		t.Fatal("embedded definition did not take precedence over the IANA name")
+	}
+	if matchFilterTestRange(t, data, nil, "20260701T150000Z", "20260701T170000Z") {
+		t.Fatal("IANA approximation was used despite the embedded definition")
+	}
+}
+
+// TestCalendarFilterPropertyZoneCoverageFailsOpen proves that a property
+// time-range filter fails open when the embedded zone does not cover the
+// value's instant (lookup before the first onset). This is the property-level
+// path; the component-level path already fails open for any incomplete result.
+func TestCalendarFilterPropertyZoneCoverageFailsOpen(t *testing.T) {
+	data := filterTestCalendar(
+		filterTestObservanceZone("Custom/Late", "STANDARD", "20300101T000000", "+0900", "+1000"),
+		filterTestEvent(";TZID=Custom/Late:20260701T120000", ";TZID=Custom/Late:20260701T130000", ""),
+	)
+	calendar, err := index.Parse([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evaluator, err := icaltime.NewEvaluator(calendar, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event *ical.Component
+	for _, child := range calendar.Children {
+		if child.Name == ical.CompEvent {
+			event = child
+			break
+		}
+	}
+	if event == nil {
+		t.Fatal("no VEVENT in test calendar")
+	}
+	// Sanity: the value genuinely lies before the zone's first onset.
+	if _, err := evaluator.DateTime(event.Props.Get(ical.PropDateTimeStart)); icaltime.StatusOf(err) != icaltime.StatusZoneCoverage {
+		t.Fatalf("DateTime status = %s, want zone-coverage (error %v)", icaltime.StatusOf(err), err)
+	}
+	// A property time-range that cannot be evaluated must fail open (match),
+	// not silently drop the event.
+	filter := propFilter{Name: ical.PropDateTimeStart, TimeRange: &timeRange{Start: "20270101T000000Z", End: "20270102T000000Z"}}
+	if !matchProp(event, filter, evaluator) {
+		t.Fatal("zone-coverage property evaluation did not fail open")
+	}
+	// The failure is recorded under the fixed zone-coverage label, not error.
+	stats := &filterStats{}
+	matchPropObserved(event, filter, evaluator, stats)
+	if stats.incomplete[string(icaltime.StatusZoneCoverage)] != 1 {
+		t.Fatalf("incomplete metrics = %v, want one zone-coverage", stats.incomplete)
+	}
+	if stats.incomplete[string(icaltime.StatusError)] != 0 {
+		t.Fatalf("zone-coverage was misrecorded as error: %v", stats.incomplete)
 	}
 }

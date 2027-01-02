@@ -2,14 +2,14 @@
 
 **Current status:** the shared evaluator described here is implemented in
 filtering, occurrence indexing, expansion, recurrence/period limiting,
-free/busy, and scheduling. **WP10.3 (zone API and observance parser) and
-WP10.4 (lazy transition engine) are implemented**: embedded `VTIMEZONE`
-observances are parsed and evaluated through an internal `Zone` interface with
-a lazy, prefix-deterministic onset cache, embedded definitions take precedence
-over IANA/Windows names, and the occurrence index version is 3. WP10.5
-(consumer/index integration) and WP10.6 (TZURL/Exchange hardening) remain
-selected for the roadmap. Real-client verification remains open. The other
-WP10 packages are **after that maybe**.
+free/busy, and scheduling. **WP10.3 (zone API and observance parser), WP10.4
+(lazy transition engine), and WP10.5 (consumer/index integration) are
+implemented**: embedded `VTIMEZONE` observances are parsed and evaluated
+through an internal `Zone` interface with a lazy, prefix-deterministic onset
+cache, embedded definitions take precedence over IANA/Windows names, and the
+occurrence index version is 3 with MariaDB backfill evidence. WP10.6
+(TZURL/Exchange hardening) remains selected for the roadmap. Real-client
+verification remains open. The other WP10 packages are **after that maybe**.
 
 This document describes current behavior and the reasons for the design. It is
 not an implementation roadmap. The selected zones-only slice, deferred matrix
@@ -147,6 +147,34 @@ UTC-inclusive UNTIL and COUNT enforced against the calculated onset instant.
   when every candidate falls outside coverage the result is `zone-coverage`.
   Fold and gap policies are unchanged: the earliest instant wins a fold, and
   `GapUsePreTransitionOffset` applies the offset from before the transition.
+
+### 2.5 Consumer integration (WP10.5)
+
+All consumers reach embedded-zone evaluation through the shared evaluator's
+public API, so the WP10.3/WP10.4 engine applies uniformly. WP10.5 verified
+each consumer with embedded-zone tests and fixed two `zone-coverage` gaps in
+the DAV filter:
+
+- **Query/filter** (`internal/dav/calfilter.go`): `zone-coverage` now fails
+  open at the property level (`timeEvaluationFailsOpen`) and is recorded under
+  its own fixed metrics label (`filterStats.observe`) instead of being
+  misrecorded as `error`. The component-level path already failed open for any
+  incomplete result. Embedded definitions are confirmed to beat IANA names and
+  to resolve custom zones at their embedded offsets.
+- **Occurrence index** (`internal/index`): bounds are computed from embedded
+  observances; a custom zone that was previously unknown now yields
+  authoritative bounds, while zone-coverage and other incomplete evaluations
+  keep conservative NULL bounds.
+- **Expansion/limiting** (`internal/dav/caldata.go`): expansion converts
+  embedded-zone local times to UTC across transitions; incomplete expansion
+  (including zone-coverage) returns the original bytes; limiting evaluates
+  overrides against embedded rules and preserves original component forms.
+- **Free/busy** (`internal/sched/freebusy.go`): busy periods are computed from
+  embedded rules across transitions; incomplete (including zone-coverage)
+  potentially busy availability conservatively marks the request window busy.
+- **Sharing** (`internal/sharing`): per-user projection strips only
+  TRANSP/VALARM data and preserves the embedded VTIMEZONE and time fields, so
+  projected objects evaluate to the same instants and bounds.
 
 ## 3. Component architecture
 
@@ -341,7 +369,12 @@ complete; see section 8.
 ### 6.2 Versions and backfill
 
 `CurrentIndexVersion` is **3** (bumped from 2 in WP10.3 when embedded-zone
-evaluation changed persisted occurrence bounds). Every row records the semantics that produced
+evaluation changed persisted occurrence bounds). WP10.5 added MariaDB
+integration evidence that backfill reindexes stale rows to version 3 with
+bounds derived from embedded observances (`TestReindexTimeIndexEmbeddedZoneBounds`
+in `internal/store/reindex_integration_test.go`), that version-mismatch rows
+remain query candidates, and that a concurrent writer wins over reindexing.
+Every row records the semantics that produced
 its bounds, including rows whose bounds are `NULL`. Persistence normalization
 does not allow zero, old, or future version metadata to relabel stale bounds as
 current; mismatched writes receive current-version `NULL` bounds.
@@ -495,14 +528,15 @@ compatibility matrix, work packages, and estimate. The user selected
 **WP10.3-WP10.6 plus targeted verification** for the roadmap after the WP8
 real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are **after that maybe**.
 
-**WP10.3 (zone API and observance parser) and WP10.4 (lazy transition engine)
-are implemented.** The `Zone` interface, observance parser, onset generation,
-fixed/IANA/embedded adapters, embedded-definition precedence, `zone-coverage`
-status, index version 3, and the lazy prefix-deterministic transition cache
-with sticky exhaustion and per-zone/per-evaluator work caps are current
-behavior. WP10.5 (consumer/index integration and MariaDB backfill evidence)
-and WP10.6 (no-network TZURL tests, territory-divergent Exchange fixtures,
-remaining metrics and documentation) remain.
+**WP10.3 (zone API and observance parser), WP10.4 (lazy transition engine),
+and WP10.5 (consumer/index integration) are implemented.** The `Zone`
+interface, observance parser, onset generation, fixed/IANA/embedded adapters,
+embedded-definition precedence, `zone-coverage` status, index version 3, the
+lazy prefix-deterministic transition cache with sticky exhaustion and
+per-zone/per-evaluator work caps, and per-consumer integration with MariaDB
+backfill evidence are current behavior. WP10.6 (no-network TZURL tests,
+territory-divergent Exchange fixtures, remaining metrics and documentation)
+remains.
 
 The expansion behavior in section 7.1 is unchanged; strict expansion output
 remains deferred under WP10.2.

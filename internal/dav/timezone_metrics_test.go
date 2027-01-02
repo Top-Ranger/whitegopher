@@ -42,3 +42,40 @@ func TestCalendarQueryTimezoneMetrics(t *testing.T) {
 		t.Fatalf("raw TZID leaked into metrics:\n%s", text)
 	}
 }
+
+// TestCalendarQueryZoneCoverageMetrics proves that an embedded zone whose
+// covered interval does not include the event is recorded under the fixed
+// zone-coverage label (not error), fails open, and never leaks the raw TZID.
+func TestCalendarQueryZoneCoverageMetrics(t *testing.T) {
+	ts, metrics := newServerWithMetrics(t)
+	c := &client{t, ts.URL}
+	late := "BEGIN:VTIMEZONE\r\nTZID:Custom/PrivateCoverage\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20300101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+1000\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+	objects := map[string]string{
+		"coverage.ics": timezoneFilterEmbeddedObject("coverage", late,
+			";TZID=Custom/PrivateCoverage:20260701T120000", ";TZID=Custom/PrivateCoverage:20260701T130000", ""),
+		"match.ics": timezoneFilterObject("match", ":20260701T120000Z", ":20260701T130000Z", ""),
+	}
+	path := putTimezoneFilterCollection(t, c, "tzcoverage", "", objects)
+	for range 2 {
+		got := queryTimezoneFilterHrefs(t, c, path, "20260701T000000Z", "20260702T000000Z", "")
+		requireTimezoneFilterHrefs(t, got, []string{"coverage.ics", "match.ics"})
+	}
+
+	var out strings.Builder
+	metrics.Write(&out, nil, "test")
+	text := out.String()
+	for _, want := range []string{
+		`whitegopher_calendar_query_reports_total 2`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="zone-coverage"} 2`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="error"} 0`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("metrics lack %q\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Custom/PrivateCoverage") {
+		t.Fatalf("raw TZID leaked into metrics:\n%s", text)
+	}
+}

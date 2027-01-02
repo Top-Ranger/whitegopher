@@ -207,3 +207,62 @@ func TestCalendarQueryIncompleteEvaluationHrefSets(t *testing.T) {
 	got := queryTimezoneFilterHrefs(t, c, path, "20270101T000000Z", "20270102T000000Z", "")
 	requireTimezoneFilterHrefs(t, got, []string{"cap.ics", "unknown.ics", "unsupported.ics"})
 }
+
+// timezoneFilterEmbeddedObject builds a calendar object carrying an embedded
+// VTIMEZONE alongside the event.
+func timezoneFilterEmbeddedObject(uid, zone, start, end, extra string) string {
+	return timezoneFilterCalendar(zone + timezoneFilterEvent(uid, start, end, extra))
+}
+
+// timezoneFilterDSTZone is an embedded US-style DST zone (daylight second
+// Sunday of March -0500 -> -0400; standard first Sunday of November -0400 ->
+// -0500), both open-ended yearly rules.
+func timezoneFilterDSTZone(tzid string) string {
+	return "BEGIN:VTIMEZONE\r\nTZID:" + tzid + "\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:20000312T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20001105T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+}
+
+// TestCalendarQueryEmbeddedZoneHrefSets exercises the full query path with
+// embedded zones: a custom zone is evaluated from its observances, an
+// embedded definition beats an IANA name, and a zone outside its covered
+// interval fails open.
+func TestCalendarQueryEmbeddedZoneHrefSets(t *testing.T) {
+	c := &client{t, newServer(t).URL}
+	// Embedded definition named America/New_York but fixed at +0900,
+	// deliberately diverging from the vendored IANA rules.
+	diverging := "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20200101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+	late := "BEGIN:VTIMEZONE\r\nTZID:Custom/Late\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:20300101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+1000\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n"
+	objects := map[string]string{
+		// Custom/DST July offset is -0400: 12:00 local = 16:00 UTC.
+		"custom.ics": timezoneFilterEmbeddedObject("custom", timezoneFilterDSTZone("Custom/DST"),
+			";TZID=Custom/DST:20260701T120000", ";TZID=Custom/DST:20260701T130000", ""),
+		// Embedded +0900 beats the IANA name: 12:00 local = 03:00 UTC.
+		"diverging.ics": timezoneFilterEmbeddedObject("diverging", diverging,
+			";TZID=America/New_York:20260701T120000", ";TZID=America/New_York:20260701T130000", ""),
+		// Before the first onset: zone-coverage, fails open.
+		"coverage.ics": timezoneFilterEmbeddedObject("coverage", late,
+			";TZID=Custom/Late:20260701T120000", ";TZID=Custom/Late:20260701T130000", ""),
+		// Plain UTC event at 12:00 UTC, outside the targeted windows.
+		"outside.ics": timezoneFilterObject("outside", ":20260701T120000Z", ":20260701T130000Z", ""),
+	}
+	path := putTimezoneFilterCollection(t, c, "tzembedded", "", objects)
+
+	// Window containing only the custom zone's resolved instant (16:00 UTC).
+	got := queryTimezoneFilterHrefs(t, c, path, "20260701T150000Z", "20260701T170000Z", "")
+	requireTimezoneFilterHrefs(t, got, []string{"coverage.ics", "custom.ics"})
+
+	// Window containing only the diverging zone's embedded instant (03:00 UTC).
+	got = queryTimezoneFilterHrefs(t, c, path, "20260701T020000Z", "20260701T040000Z", "")
+	requireTimezoneFilterHrefs(t, got, []string{"coverage.ics", "diverging.ics"})
+
+	// A window matching none of the resolved instants still returns the
+	// zone-coverage object (fail open) but not the resolved ones.
+	got = queryTimezoneFilterHrefs(t, c, path, "20260801T000000Z", "20260801T010000Z", "")
+	requireTimezoneFilterHrefs(t, got, []string{"coverage.ics"})
+}
