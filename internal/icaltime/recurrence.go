@@ -11,6 +11,15 @@ import (
 
 const MaxRecurrenceInstances = 10000
 
+// MaxRecurrenceWorkPerObject caps the total number of wall-time resolution
+// steps across all components of a single calendar object. It is enforced
+// by the Evaluator on every resolve, independent of the per-component
+// MaxRecurrenceInstances cap, so an object cannot multiply its work by
+// spreading recurrence rules across many components. The value allows
+// roughly 10 components to each reach the per-component cap while keeping
+// total work bounded for maliciously crafted objects.
+const MaxRecurrenceWorkPerObject = 100000
+
 type RecurrenceID struct {
 	Wall WallTime
 }
@@ -74,6 +83,10 @@ func (b *occurrenceBuilder) resolve(wall WallTime, gap GapPolicy) (ResolvedValue
 		return ResolvedValue{}, statusErrorf(StatusLimitExceeded, "recurrence work exceeded %d instances", MaxRecurrenceInstances)
 	}
 	b.work++
+	if b.evaluator.workCount >= MaxRecurrenceWorkPerObject {
+		return ResolvedValue{}, statusErrorf(StatusLimitExceeded, "recurrence work exceeded %d instances per object", MaxRecurrenceWorkPerObject)
+	}
+	b.evaluator.workCount++
 	return b.evaluator.resolveWall(wall, gap)
 }
 

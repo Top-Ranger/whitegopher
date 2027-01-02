@@ -266,6 +266,82 @@ func TestOccurrencesExactCapCanComplete(t *testing.T) {
 	}
 }
 
+func TestOccurrencesPerObjectCapLimitsTotalWork(t *testing.T) {
+	// Create enough components with unbounded SECONDLY rules that their
+	// combined per-component caps would exceed the per-object cap.
+	components := make([]*ical.Component, 0, 20)
+	for i := 0; i < 20; i++ {
+		master := testEvent(temporalProp("20260101T000000Z", ""))
+		testProperty(master, ical.PropRecurrenceRule, "FREQ=SECONDLY")
+		components = append(components, master)
+	}
+	evaluator := mustEvaluator(t, calendarWithZones(components...), nil)
+
+	totalInstances := 0
+	for _, c := range components {
+		result := evaluator.Occurrences(c, Window{})
+		totalInstances += len(result.Instances)
+	}
+
+	// Without the per-object cap, 20 components could each produce up to
+	// MaxRecurrenceInstances (10000) for a total of 200000. The per-object
+	// cap limits the total to MaxRecurrenceWorkPerObject (100000).
+	if totalInstances > MaxRecurrenceWorkPerObject {
+		t.Fatalf("total instances = %d, exceeds per-object cap %d", totalInstances, MaxRecurrenceWorkPerObject)
+	}
+	if evaluator.workCount > MaxRecurrenceWorkPerObject {
+		t.Fatalf("workCount = %d, exceeds per-object cap %d", evaluator.workCount, MaxRecurrenceWorkPerObject)
+	}
+	// The cap should actually have been hit (20 * 10000 > 100000).
+	if evaluator.workCount != MaxRecurrenceWorkPerObject {
+		t.Fatalf("workCount = %d, expected exactly %d (cap should be reached)", evaluator.workCount, MaxRecurrenceWorkPerObject)
+	}
+}
+
+func TestOccurrencesPerObjectCapAccumulatesAcrossCalls(t *testing.T) {
+	master := testEvent(temporalProp("20260101T000000Z", ""))
+	testProperty(master, ical.PropRecurrenceRule, "FREQ=SECONDLY")
+	evaluator := mustEvaluator(t, calendarWithZones(master), nil)
+
+	// First call uses a small window and consumes a few work units.
+	windowed := evaluator.Occurrences(master, utcWindow("2026-01-01T00:00:00Z", "2026-01-01T00:00:02Z"))
+	requireResultStatus(t, windowed, StatusResolved)
+	firstWork := evaluator.workCount
+	if firstWork == 0 {
+		t.Fatal("workCount should be non-zero after first call")
+	}
+
+	// Second call draws from the same evaluator-level counter.
+	result := evaluator.Occurrences(master, Window{})
+	requireResultStatus(t, result, StatusLimitExceeded)
+	if evaluator.workCount <= firstWork {
+		t.Fatalf("workCount did not increase: before=%d after=%d", firstWork, evaluator.workCount)
+	}
+	// The per-component cap (10000) is hit before the per-object cap (100000)
+	// for a single component, so workCount should be firstWork + 10000.
+	if evaluator.workCount != firstWork+MaxRecurrenceInstances {
+		t.Fatalf("workCount = %d, expected %d + %d", evaluator.workCount, firstWork, MaxRecurrenceInstances)
+	}
+}
+
+func TestOccurrencesPerComponentCapStillEnforced(t *testing.T) {
+	// Verify the per-component cap is independent of the per-object cap.
+	// A single component hits the per-component cap (10000) long before
+	// the per-object cap (100000).
+	master := testEvent(temporalProp("20260101T000000Z", ""))
+	testProperty(master, ical.PropRecurrenceRule, "FREQ=SECONDLY")
+	evaluator := mustEvaluator(t, calendarWithZones(master), nil)
+
+	result := evaluator.Occurrences(master, Window{})
+	requireResultStatus(t, result, StatusLimitExceeded)
+	if len(result.Instances) != MaxRecurrenceInstances {
+		t.Fatalf("got %d instances, expected per-component cap %d", len(result.Instances), MaxRecurrenceInstances)
+	}
+	if evaluator.workCount != MaxRecurrenceInstances {
+		t.Fatalf("workCount = %d, expected %d (per-component cap hit first)", evaluator.workCount, MaxRecurrenceInstances)
+	}
+}
+
 func TestOccurrencesUnsupportedAndUnknownResults(t *testing.T) {
 	t.Run("RDATE period", func(t *testing.T) {
 		master := testEvent(temporalProp("20260301T090000Z", ""))

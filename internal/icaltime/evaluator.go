@@ -26,6 +26,11 @@ type Evaluator struct {
 	zones     map[string]*zoneDefinition
 	fallback  *zoneDefinition
 	locations map[string]locationResult
+	// workCount tracks total wall-time resolutions across all occurrence
+	// builders created from this evaluator. It enforces
+	// MaxRecurrenceWorkPerObject so one object cannot exceed the per-object
+	// work cap by spreading recurrence rules across many components.
+	workCount int
 }
 
 func SelectFallback(query, collection *Fallback) *Fallback {
