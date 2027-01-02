@@ -2,13 +2,13 @@
 
 **Current status:** the shared evaluator described here is implemented in
 filtering, occurrence indexing, expansion, recurrence/period limiting,
-free/busy, and scheduling. Real-client verification remains open. The phase-3
-proposal for arbitrary embedded zones and the full time-range matrix is
-**on hold by user decision and is not implemented**.
+free/busy, and scheduling. Real-client verification remains open. WP10.3-WP10.6
+plus targeted verification is **selected for the roadmap after the real-client
+gate and is not implemented**. The other WP10 packages are **after that maybe**.
 
 This document describes current behavior and the reasons for the design. It is
-not an implementation roadmap. The held proposal retains its own detailed
-architecture, compatibility matrix, work packages, and estimate in
+not an implementation roadmap. The selected zones-only slice, deferred matrix
+proposal, compatibility matrix, work packages, and estimate are retained in
 [time-handling-phase3.md](time-handling-phase3.md).
 
 ## 1. Decision and alternatives
@@ -29,7 +29,7 @@ semantics. It supports:
 | Leave filtering UTC-only | Supplied query and collection zones would be ignored, producing wrong filtered views and free/busy results. |
 | Floating time + IANA only | Useful, but insufficient for fixed-offset conformance fixtures and common Windows/Exchange identifiers. |
 | **Floating + IANA + fixed-offset zones + Windows aliases** | Covers the common cases with deterministic data, no parser fork or new runtime service, and a static pure-Go build. **This is the current design.** |
-| Interpret every embedded `VTIMEZONE` now | Best eventual interoperability, but requires a separate observance/transition engine and broader recurrence work. It is proposed, but held, in phase 3. |
+| Interpret every embedded `VTIMEZONE` now | Best eventual interoperability, but requires a separate observance/transition engine. WP10.3-WP10.6 is selected for the roadmap after real-client testing; it is not current behavior. |
 | Fork or replace `go-ical` and `rrule-go` | Mixes parser migration with timezone semantics and adds maintenance without removing the need for a wall-time adapter. |
 | Add a Windows-mapping module | Adds dependency and data-version risk while retaining CLDR notice and semantic-testing obligations. The generated internal table is smaller and auditable. |
 
@@ -84,7 +84,7 @@ does not prove arbitrary embedded-zone support.
 | Fixed-offset embedded zone | Exact within the definition above. |
 | IANA name | Exact relative to the pinned vendored data. |
 | Windows alias | CLDR default region plus vendored rules; approximate for other territories and some history. |
-| Arbitrary custom DST `VTIMEZONE` | Not implemented; phase 3 is on hold. A name/hint may still produce the approximation above, otherwise the zone is unknown. |
+| Arbitrary custom DST `VTIMEZONE` | Not implemented; WP10.3-WP10.6 is selected for the roadmap after the real-client gate. A name/hint may still produce the approximation above, otherwise the zone is unknown. |
 | Unknown, unsupported, cap-limited, or ordinary evaluation failure | Filtering fails open where the current evaluator reports these states; uncertain index bounds remain `NULL`. |
 | Invalid stored payload or query timezone | Use the existing validation preconditions rather than silently reinterpreting the data. |
 
@@ -337,8 +337,9 @@ appear at their current time with their original recurrence identity.
 - Any incomplete required evaluation returns the original object bytes rather
   than synthesized partial output.
 
-The held phase-3 proposal would change these output rules. It is not current
-behavior.
+The deferred WP10.2/WP10.7 matrix proposal would change these output rules.
+That proposal is **after that maybe** and is not part of the selected zones-only
+slice or current behavior.
 
 ### 7.2 Current limiting
 
@@ -386,8 +387,9 @@ implemented. The current code has these explicit boundaries:
 | Split recurrence resources | Masters and overrides are evaluated within one object. Collection-wide UID uniqueness rejects splitting the same recurrence set across resources, consistent with RFC 4791 §4.1. |
 
 `19d.26-time-range-component-matrix` therefore remains excluded. Its detailed
-profile matrix and the external fixture conflict are recorded in the held
-phase-3 proposal; later profiles must not be inferred from the first failure.
+profile matrix and the external fixture conflict are recorded in the phase-3
+proposal. The full matrix is deferred under **after that maybe**; later profiles
+must not be inferred from the first failure.
 
 ### Current evidence
 
@@ -432,17 +434,20 @@ an acceptable substitute for correct invalidation.
   prioritize coverage, not raw production TZID collection.
 - **Candidate-scan cost:** measure before optimizing and preserve deterministic
   invalidation in any cache.
-- **Scope confusion:** the phase-3 proposal is held. Its index-version,
-  expansion-output, and arbitrary-zone changes must not be documented as
-  current code.
+- **Scope confusion:** WP10.3-WP10.6 is selected future work, not current code.
+  Its index-version and arbitrary-zone changes must not be documented as
+  implemented; strict expansion and the full matrix remain deferred.
 
-## 11. Held phase-3 design
+## 11. Selected phase-3 scope
 
-[time-handling-phase3.md](time-handling-phase3.md) retains the proposed
-observance-transition engine, compatibility matrix, implementation work
-packages, and estimate. The user explicitly selected **Hold WP10**. No phase-3
-scope was approved and no implementation has started.
+[time-handling-phase3.md](time-handling-phase3.md) records the server comparison,
+selected observance-transition engine, targeted verification, deferred
+compatibility matrix, work packages, and estimate. The user selected
+**WP10.3-WP10.6 plus targeted verification** for the roadmap after the WP8
+real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are **after that maybe**.
+No WP10 implementation has started.
 
 In particular, current code still has index version 2, the expansion behavior in
-section 7.1, and the zone resolution behavior in section 2.2. Restarting requires
-an explicit user decision lifting the hold and approving the design and scope.
+section 7.1, and the zone resolution behavior in section 2.2. Starting the
+selected slice still requires completion of the real-client gate; starting any
+deferred package requires a separate scope decision.

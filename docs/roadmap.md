@@ -1,7 +1,9 @@
 # Roadmap
 
-Ordered by what I would do next. This is a high-level priority list, not a
-work-package plan. See [features.md](features.md) for current behavior and
+Ordered by what I would do next. This is a high-level priority list; the WP10
+names link to the detailed work packages in
+[time-handling-phase3.md](time-handling-phase3.md). See
+[features.md](features.md) for current behavior and
 [time-handling.md](time-handling.md) for the time-handling architecture and
 limits.
 
@@ -22,28 +24,50 @@ free/busy, and scheduling share `internal/icaltime`. Automated `19d.8`
 conformance passes, but real-client evidence and release approval remain open
 in [timezone-results.md](client-testing/timezone-results.md).
 
-## Phase 3: arbitrary embedded zones and the full time-range matrix
+## Phase 3: embedded zones first, full matrix after that maybe
 
-**On hold by explicit user decision. The design was not approved and no
-implementation has started.**
+**Roadmap scope selected; no WP10 implementation has started.** The real-client
+gate above remains first, and its findings can reorder this plan. The earlier
+blanket hold has been replaced for planning by the narrower scope below; this
+document does not record implemented behavior.
 
-The proposal covers custom `STANDARD`/`DAYLIGHT` observance transitions,
-historical and open-ended rules, `TZURL`, territory-specific Exchange behavior,
-strict expansion output, and the remaining `19d.26` component, property, and
-recurrence cases. Its detailed architecture, compatibility matrix, work
-packages, and estimate are retained in
-[time-handling-phase3.md](time-handling-phase3.md).
+### Next WP10 slice
 
-The current matrix evidence is incomplete: 4 profiles passed, 1 was adaptively
-skipped, 1 failed at `vtodo-start-duration/start-at-end`, and 34 were not
-reached. The recurrence fixtures also split same-UID masters and overrides
+**WP10.3–WP10.6 plus targeted verification** is the selected next slice, with
+an estimated **15–25 engineering days**:
+
+- **WP10.3:** zone API and observance parser.
+- **WP10.4:** lazy historical/open-ended transition engine, folds/gaps,
+  coverage results, deterministic bounded caches, and adversarial caps.
+- **WP10.5:** query, index/backfill, existing expansion, free/busy, scheduling,
+  and sharing integration; occurrence-index version 3.
+- **WP10.6:** no-network `TZURL`, territory-divergent Exchange fixtures,
+  metrics, and documentation.
+
+Targeted verification means focused tests for every selected zone behavior and
+every affected consumer, MariaDB index-backfill evidence, offline/static and
+host-independence checks, generated-data freshness, race tests, and the existing
+timezone conformance profiles. It does **not** claim the full `19d.26` matrix.
+
+### after that maybe
+
+- **WP10.0:** external correction of the caldavtest recurrence resources and
+  expected hrefs.
+- **WP10.1:** component/property time-range matrix.
+- **WP10.2:** recurrence matrix, strict expansion, limiting, and
+  `THISANDFUTURE`, after WP10.0.
+- **WP10.7:** final full-matrix conformance and release evidence.
+
+The current full-matrix evidence is incomplete: 4 profiles passed, 1 was
+adaptively skipped, 1 failed at `vtodo-start-duration/start-at-end`, and 34 were
+not reached. The recurrence fixtures also split same-UID masters and overrides
 across resources contrary to RFC 4791 §4.1 and the server's UID uniqueness
-check. The proposal keeps that RFC resource model and requires an external
-fixture correction rather than cross-resource recurrence support.
+check. Keep that RFC resource model; correct the external fixture rather than
+adding cross-resource recurrence support.
 
-Do not start this work while the hold remains. Restarting requires an explicit
-user decision lifting the hold and approving the design, matrix, estimate, and
-scope.
+The [server comparison](time-handling-phase3.md#10-server-comparison-and-recommendations)
+records why embedded zones come first and why the remaining WP10 packages are
+deferred.
 
 ## Not planned
 

@@ -29,14 +29,15 @@ linked above passes both scheduling cases with error=0. Arbitrary custom
 DST-bearing `VTIMEZONE` rules and the full time-range matrix remain outside the
 implemented phases. The [WP10 proposal](../time-handling-phase3.md) records the
 exact 40-profile status (4 passed, 1 adaptively skipped, 1 failed, 34 not
-reached), the design and estimate, and an external fixture conflict. The user
-explicitly selected **Hold WP10**, so the proposal is not approved and no
-implementation has started. The fixture conflict is that same-UID recurrence
-masters and overrides are currently split across
-resources contrary to RFC 4791 §4.1. No recurrence-matrix pass is claimed while
-that fixture conflict remains. The passing `19d.35` New York profiles also do
-not prove arbitrary embedded-zone support because name-based IANA resolution
-can satisfy them.
+reached), the design and estimate, and an external fixture conflict. After the
+server comparison, the user selected **WP10.3-WP10.6 plus targeted verification**
+for the roadmap after this real-client gate; WP10.0, WP10.1, WP10.2, and WP10.7
+are **after that maybe**. No WP10 implementation has started. The fixture
+conflict is that same-UID recurrence masters and overrides are currently split
+across resources contrary to RFC 4791 §4.1. No recurrence-matrix pass is
+claimed while that fixture conflict remains. The passing `19d.35` New York
+profiles also do not prove arbitrary embedded-zone support because name-based
+IANA resolution can satisfy them.
 
 ## Real-client gate
 

@@ -162,10 +162,12 @@ with query-over-collection-over-UTC fallback, vendored IANA zones, fixed-offset
 `VTIMEZONE` components, and common Windows aliases. Expansion, recurrence and
 period limiting, free-busy, and scheduling use the same evaluator. Arbitrary
 DST-bearing `VTIMEZONE` rules and the full component/property time-range matrix
-remain unimplemented; the phase-3 proposal is on hold. Unknown, unsupported,
-and incomplete evaluations can fail open and return extra objects. Automated
-`19d.8` conformance passes; real-client results remain incomplete and are
-tracked in [timezone-results.md](client-testing/timezone-results.md). See
+remain unimplemented. WP10.3-WP10.6 plus targeted verification is selected for
+the roadmap after the real-client gate; the other WP10 packages are
+**after that maybe**. Unknown, unsupported, and incomplete evaluations can fail
+open and return extra objects. Automated `19d.8` conformance passes; real-client
+results remain incomplete and are tracked in
+[timezone-results.md](client-testing/timezone-results.md). See
 [time-handling.md](time-handling.md) for the exact current boundary and
 [roadmap.md](roadmap.md) for high-level priorities. Quotas count object data
 only, are checked just before a write (so concurrent uploads can overshoot
