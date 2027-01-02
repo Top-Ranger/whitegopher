@@ -36,12 +36,18 @@ func areaOf(kind string) string {
 	return "addressbooks"
 }
 
+// syncTokenPrefix is the tag: URI prefix for sync tokens (RFC 4151).
+// The authority is msoll.eu, the date is 2027, and "whitegopher:sync"
+// namespaces the tokens within the tag space to avoid collisions with
+// other tag: URIs minted under the same authority.
+const syncTokenPrefix = "tag:msoll.eu,2027:whitegopher:sync:"
+
 // syncToken returns the sync token for a collection at a change sequence.
 // The collection id is part of the token so a token issued for one
 // collection is never valid for another (RFC 6578 3.4: the token must have
 // been returned for the collection targeted by the request).
 func syncToken(collectionID, seq int64) string {
-	return fmt.Sprintf("urn:whitegopher:sync:%d:%d", collectionID, seq)
+	return fmt.Sprintf("%s%d:%d", syncTokenPrefix, collectionID, seq)
 }
 
 const (

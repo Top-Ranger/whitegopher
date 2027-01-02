@@ -277,7 +277,7 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 		// RFC 6578 3.4: the token must be one previously returned for
 		// this collection; a token from another collection (or a forged
 		// one) fails the valid-sync-token precondition.
-		rest, ok := strings.CutPrefix(tok, "urn:whitegopher:sync:")
+		rest, ok := strings.CutPrefix(tok, syncTokenPrefix)
 		collStr, numStr, found := strings.Cut(rest, ":")
 		collID, errColl := strconv.ParseInt(collStr, 10, 64)
 		n, errNum := strconv.ParseInt(numStr, 10, 64)
