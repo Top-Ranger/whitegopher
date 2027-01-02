@@ -374,8 +374,10 @@ func TestCalendarUserAddressSetAbsoluteURI(t *testing.T) {
 	stCode, body, _ := w.req("PROPFIND", "/dav/principals/alice/", `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:calendar-user-address-set/></prop></propfind>`, "Depth", "0")
 	expect(t, stCode, 207, body)
 	// RFC 5545 3.3.3 / RFC 6638 4.1: CAL-ADDRESS values must be absolute URIs.
-	has(t, body, "<D:href>https://cal.example.com/dav/principals/alice/</D:href>")
-	lacks(t, body, "<D:href>/dav/principals/alice/</D:href>")
+	// The response-level <D:href> stays a relative path; only the address-set
+	// entry must be absolute, so check the address-set element specifically.
+	has(t, body, "<C:calendar-user-address-set><D:href>https://cal.example.com/dav/principals/alice/</D:href></C:calendar-user-address-set>")
+	lacks(t, body, "<C:calendar-user-address-set><D:href>/dav/")
 }
 
 // fakeSMTP is a minimal SMTP server collecting the messages it receives.

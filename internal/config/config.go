@@ -191,6 +191,7 @@ const (
 	DSNEnv          = "WHITEGOPHER_DB_DSN"
 	SMTPPasswordEnv = "WHITEGOPHER_SMTP_PASSWORD"
 	SetupTokenEnv   = "WHITEGOPHER_SETUP_TOKEN"
+	BaseURLEnv      = "WHITEGOPHER_ADMIN_BASE_URL"
 )
 
 // ApplyEnv applies environment overrides.
@@ -203,6 +204,9 @@ func (c *Config) ApplyEnv() {
 	}
 	if v := os.Getenv(SetupTokenEnv); v != "" {
 		c.Admin.SetupToken = v
+	}
+	if v := os.Getenv(BaseURLEnv); v != "" {
+		c.Admin.BaseURL = v
 	}
 }
 

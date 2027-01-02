@@ -81,7 +81,12 @@ jobs:
           echo 'ci-test-pass-789' | WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' ./whitegopher useradd -insecure-cheap-argon -email charlie@example.com charlie
       - name: Start server
         run: |
-          WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' nohup ./whitegopher serve > whitegopher.log 2>&1 &
+          # base_url is required for RFC 5545 3.3.3 absolute CAL-ADDRESS URIs
+          # in calendar-user-address-set; without it the server returns
+          # relative paths and the conformance suite rejects them.
+          WHITEGOPHER_DB_DSN='root@tcp(127.0.0.1:3306)/whitegopher' \
+          WHITEGOPHER_ADMIN_BASE_URL='http://127.0.0.1:8080' \
+          nohup ./whitegopher serve > whitegopher.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
       - name: Run caldavtest
         timeout-minutes: 10
