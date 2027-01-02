@@ -13,6 +13,7 @@ import (
 
 	"github.com/Top-Ranger/whitegopher/internal/auth"
 	"github.com/Top-Ranger/whitegopher/internal/netx"
+	"github.com/Top-Ranger/whitegopher/internal/obs"
 	"github.com/Top-Ranger/whitegopher/internal/sched"
 	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
@@ -21,6 +22,7 @@ import (
 type Server struct {
 	Store    *store.Store
 	Auth     *auth.Authenticator
+	Metrics  *obs.Metrics
 	BasePath string // e.g. "/dav", no trailing slash
 	// BaseURL is the public origin of this server (e.g.
 	// "https://cal.example.com"), used for the absolute redirect Location.

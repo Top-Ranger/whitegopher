@@ -2,12 +2,12 @@ package dav
 
 import (
 	"errors"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/sched"
 )
@@ -132,7 +132,7 @@ func (x *spanXML) span() (*timeSpan, error) {
 // render applies the spec to stored calendar data. A series it cannot expand
 // reliably is returned unexpanded (a documented deviation from the MUST in
 // RFC 4791 9.6.5).
-func (spec *calDataSpec) render(data []byte) []byte {
+func (spec *calDataSpec) render(data []byte, fallback *icaltime.Fallback) []byte {
 	if spec == nil {
 		return data
 	}
@@ -140,16 +140,28 @@ func (spec *calDataSpec) render(data []byte) []byte {
 	if err != nil {
 		return data
 	}
+	var evaluator *icaltime.Evaluator
+	if spec.expand != nil || spec.limit != nil || spec.limitFreeBusy != nil {
+		evaluator, err = icaltime.NewEvaluator(cal, fallback)
+		if err != nil {
+			if spec.expand != nil {
+				return data
+			}
+			evaluator = nil
+		}
+	}
 	switch {
 	case spec.expand != nil:
-		if !expandCalendar(cal, *spec.expand) {
+		if evaluator == nil || !expandCalendar(cal, *spec.expand, evaluator) {
 			return data
 		}
 	case spec.limit != nil:
-		limitRecurrences(cal, *spec.limit)
+		if evaluator != nil {
+			limitRecurrences(cal, *spec.limit, evaluator)
+		}
 	}
-	if spec.limitFreeBusy != nil {
-		limitFreeBusySet(cal, *spec.limitFreeBusy)
+	if spec.limitFreeBusy != nil && evaluator != nil {
+		limitFreeBusySet(cal, *spec.limitFreeBusy, evaluator)
 	}
 	if spec.comp != nil {
 		if spec.comp.name != ical.CompCalendar {
@@ -188,10 +200,7 @@ func (s *compSpec) filter(c *ical.Component) *ical.Component {
 	return out
 }
 
-// limitFreeBusySet keeps only the FREEBUSY periods overlapping the span
-// (RFC 4791 9.6.7): comma-separated period lists are split, tested
-// individually and re-joined; properties left without periods are removed.
-func limitFreeBusySet(cal *ical.Calendar, sp timeSpan) {
+func limitFreeBusySet(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evaluator) {
 	for _, c := range cal.Children {
 		if c.Name != ical.CompFreeBusy {
 			continue
@@ -202,7 +211,8 @@ func limitFreeBusySet(cal *ical.Calendar, sp timeSpan) {
 			var kept []string
 			for _, period := range strings.Split(p.Value, ",") {
 				period = strings.TrimSpace(period)
-				if s, e, ok := index.ParsePeriod(period); ok && overlapsSpan(s, e, sp.start, sp.end) {
+				span, err := evaluator.Period(&p, period)
+				if err != nil || overlapsSpan(span.Start, span.End, sp.start, sp.end) {
 					kept = append(kept, period)
 				}
 			}
@@ -215,159 +225,212 @@ func limitFreeBusySet(cal *ical.Calendar, sp timeSpan) {
 	}
 }
 
-// limitRecurrences keeps the master of each series but only the overrides
-// that overlap the span (limit-recurrence-set).
-func limitRecurrences(cal *ical.Calendar, sp timeSpan) {
-	kept := cal.Children[:0]
+func recurrenceSeriesMaster(comps []*ical.Component, override *ical.Component) *ical.Component {
+	uid, err := override.Props.Text(ical.PropUID)
+	if err != nil || uid == "" {
+		return nil
+	}
+	for _, candidate := range comps {
+		if candidate == override || candidate.Name != override.Name || candidate.Props.Get(ical.PropRecurrenceID) != nil {
+			continue
+		}
+		otherUID, err := candidate.Props.Text(ical.PropUID)
+		if err == nil && otherUID == uid {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func limitRecurrences(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evaluator) {
+	window := icaltime.Window{Start: sp.start, End: sp.end}
+	kept := make([]*ical.Component, 0, len(cal.Children))
 	for _, c := range cal.Children {
-		if c.Props.Get(ical.PropRecurrenceID) != nil {
-			if s, e, ok := index.Span(c); ok && !overlapsSpan(s, e, sp.start, sp.end) {
-				continue
+		ridProp := c.Props.Get(ical.PropRecurrenceID)
+		if ridProp == nil {
+			kept = append(kept, c)
+			continue
+		}
+		current := evaluator.Occurrences(c, window)
+		keep := !current.Complete() || len(current.Instances) != 0
+		if !keep {
+			if master := recurrenceSeriesMaster(cal.Children, c); master != nil {
+				rid, err := icaltime.ParseWallTime(ridProp)
+				if err != nil {
+					keep = true
+				} else {
+					original := evaluator.OriginalOccurrence(master, rid, window)
+					keep = !original.Complete() || len(original.Instances) != 0
+				}
 			}
 		}
-		kept = append(kept, c)
+		if keep {
+			kept = append(kept, c)
+		}
 	}
 	cal.Children = kept
 }
 
-// expandCalendar replaces each recurring series by its instances overlapping
-// the span (RFC 4791 9.6.5): one component per instance with a RECURRENCE-ID,
-// no recurrence properties and no VTIMEZONE. It reports false when the object
-// cannot be expanded reliably (e.g. unknown time zones).
-func expandCalendar(cal *ical.Calendar, sp timeSpan) bool {
+func expandableComponent(c *ical.Component) bool {
+	switch c.Name {
+	case ical.CompEvent, ical.CompToDo, ical.CompJournal:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasRecurrenceProperties(c *ical.Component) bool {
+	return c.Props.Get(ical.PropRecurrenceRule) != nil || c.Props.Get(ical.PropRecurrenceDates) != nil || c.Props.Get("EXRULE") != nil
+}
+
+func hasSeriesOverrides(comps []*ical.Component, master *ical.Component) bool {
+	for _, candidate := range comps {
+		if candidate.Props.Get(ical.PropRecurrenceID) != nil && recurrenceSeriesMaster(comps, candidate) == master {
+			return true
+		}
+	}
+	return false
+}
+
+func timezoneReference(c *ical.Component) bool {
+	for _, props := range c.Props {
+		for _, prop := range props {
+			if prop.Params.Get(ical.ParamTimezoneID) != "" {
+				return true
+			}
+		}
+	}
+	for _, child := range c.Children {
+		if timezoneReference(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func expandedChildren(cal *ical.Calendar, out []*ical.Component) []*ical.Component {
+	needed := false
+	for _, props := range cal.Component.Props {
+		for _, prop := range props {
+			if prop.Params.Get(ical.ParamTimezoneID) != "" {
+				needed = true
+			}
+		}
+	}
+	for _, c := range out {
+		needed = needed || timezoneReference(c)
+	}
+	if !needed {
+		return out
+	}
+	children := make([]*ical.Component, 0, len(out)+len(cal.Children))
+	for _, c := range cal.Children {
+		if c.Name == ical.CompTimezone {
+			children = append(children, c)
+		}
+	}
+	return append(children, out...)
+}
+
+func expandCalendar(cal *ical.Calendar, sp timeSpan, evaluator *icaltime.Evaluator) bool {
+	window := icaltime.Window{Start: sp.start, End: sp.end}
+	overrideMasters := make(map[*ical.Component]*ical.Component)
+	for _, c := range cal.Children {
+		if c.Props.Get(ical.PropRecurrenceID) != nil {
+			overrideMasters[c] = recurrenceSeriesMaster(cal.Children, c)
+		}
+	}
 	var out []*ical.Component
-	var series []*ical.Component
+	appendResult := func(master *ical.Component, result icaltime.Result) bool {
+		if !result.Complete() {
+			return false
+		}
+		for _, instance := range result.Instances {
+			component, err := instanceOf(evaluator, master, instance)
+			if err != nil {
+				return false
+			}
+			out = append(out, component)
+		}
+		return true
+	}
 	for _, c := range cal.Children {
 		if c.Name == ical.CompTimezone {
 			continue
 		}
-		series = append(series, c)
-	}
-	var master *ical.Component
-	var overrides []*ical.Component
-	for _, c := range series {
-		switch {
-		case c.Props.Get(ical.PropRecurrenceID) != nil:
-			overrides = append(overrides, c)
-		case master == nil:
-			master = c
-		default:
-			out = append(out, c) // a second, unrelated component: leave alone
-		}
-	}
-	if master == nil || (master.Props.Get(ical.PropRecurrenceRule) == nil && master.Props.Get(ical.PropRecurrenceDates) == nil) {
-		// Not recurring: pass through (still without VTIMEZONE if all-UTC).
-		return true
-	}
-	if master.Name != ical.CompEvent && master.Name != ical.CompToDo {
-		return true
-	}
-	start, end, ok := index.Span(master)
-	if !ok || master.Props.Get(ical.PropDateTimeStart) == nil {
-		return false
-	}
-	d := end.Sub(start)
-	dtstart := master.Props.Get(ical.PropDateTimeStart)
-	mode := timeMode(dtstart)
-
-	var starts []time.Time
-	if master.Props.Get(ical.PropRecurrenceRule) != nil {
-		set, err := master.RecurrenceSet(time.UTC)
-		if err != nil || set == nil {
-			return false
-		}
-		var complete bool
-		starts, complete = index.BetweenCapped(set.Iterator(), sp.start.Add(-d), sp.end, true, index.MaxRecurrenceInstances)
-		if !complete {
-			return false // too many instances to expand; leave the object as is
-		}
-	} else {
-		starts = append(starts, start)
-		for _, p := range master.Props.Values(ical.PropRecurrenceDates) {
-			t, err := p.DateTime(time.UTC)
-			if err != nil {
+		if c.Props.Get(ical.PropRecurrenceID) != nil {
+			if overrideMasters[c] != nil {
+				continue
+			}
+			if !expandableComponent(c) {
+				out = append(out, c)
+				continue
+			}
+			if !appendResult(c, evaluator.Occurrences(c, window)) {
 				return false
 			}
-			starts = append(starts, t)
-		}
-		exdates := map[int64]bool{}
-		for _, p := range master.Props.Values(ical.PropExceptionDates) {
-			if t, err := p.DateTime(time.UTC); err == nil {
-				exdates[t.Unix()] = true
-			}
-		}
-		kept := starts[:0]
-		for _, t := range starts {
-			if !exdates[t.Unix()] {
-				kept = append(kept, t)
-			}
-		}
-		starts = kept
-	}
-
-	overridden := map[int64]bool{}
-	for _, o := range overrides {
-		rid, err := o.Props.Get(ical.PropRecurrenceID).DateTime(time.UTC)
-		if err != nil {
-			return false
-		}
-		overridden[rid.Unix()] = true
-		if s, e, ok := index.Span(o); ok && overlapsSpan(s, e, sp.start, sp.end) {
-			out = append(out, instanceOf(o, o, rid, s, e.Sub(s), mode))
-		}
-	}
-	sort.Slice(starts, func(i, j int) bool { return starts[i].Before(starts[j]) })
-	seen := map[int64]bool{}
-	for _, t := range starts {
-		if seen[t.Unix()] || overridden[t.Unix()] || !overlapsSpan(t, t.Add(d), sp.start, sp.end) {
 			continue
 		}
-		seen[t.Unix()] = true
-		out = append(out, instanceOf(master, master, t, t, d, mode))
+		if !expandableComponent(c) || !hasRecurrenceProperties(c) && !hasSeriesOverrides(cal.Children, c) {
+			out = append(out, c)
+			continue
+		}
+		if !appendResult(c, evaluator.Occurrences(c, window)) {
+			return false
+		}
 	}
-	cal.Children = out
+	cal.Children = expandedChildren(cal, out)
 	return true
 }
 
-// timeMode says how an instance's times are written: "date" for all-day
-// events, "utc" for anchored times, "floating" for floating times.
-func timeMode(p *ical.Prop) string {
-	switch {
-	case p.ValueType() == ical.ValueDate:
-		return "date"
-	case p.Params.Get(ical.ParamTimezoneID) == "" && !strings.HasSuffix(p.Value, "Z"):
-		return "floating"
+func cloneCalendarProperty(prop *ical.Prop) *ical.Prop {
+	clone := *prop
+	clone.Params = ical.Params{}
+	for key, values := range prop.Params {
+		clone.Params[key] = append([]string(nil), values...)
 	}
-	return "utc"
+	return &clone
 }
 
-// instanceOf builds the component for one instance of base starting at start,
-// identified by rid. src supplies the properties.
-func instanceOf(base, src *ical.Component, rid, start time.Time, d time.Duration, mode string) *ical.Component {
+func instanceOf(evaluator *icaltime.Evaluator, master *ical.Component, instance icaltime.Instance) (*ical.Component, error) {
+	src := instance.Source
+	dueOnly := src.Props.Get(ical.PropDateTimeStart) == nil && src.Props.Get(ical.PropDue) != nil
 	c := sched.CloneComponent(src)
 	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates,
 		ical.PropRecurrenceID, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropDue} {
 		c.Props.Del(name)
 	}
-	put := func(name string, t time.Time) {
-		p := ical.Prop{Name: name, Params: ical.Params{}}
-		switch mode {
-		case "date":
-			p.Value = t.Format("20060102")
-			p.Params.Set(ical.ParamValue, "DATE")
-		case "floating":
-			p.Value = t.Format("20060102T150405")
-		default:
-			p.Value = t.UTC().Format("20060102T150405Z")
-		}
-		c.Props.Set(&p)
+	rid, err := evaluator.ResolveWallTime(instance.RecurrenceID.Wall)
+	if err != nil {
+		return nil, err
 	}
-	put(ical.PropRecurrenceID, rid)
-	put(ical.PropDateTimeStart, start)
-	if base.Name == ical.CompToDo && src.Props.Get(ical.PropDue) != nil {
-		put(ical.PropDue, start.Add(d))
-	} else if d > 0 || src.Props.Get(ical.PropDateTimeEnd) != nil || src.Props.Get(ical.PropDuration) != nil {
-		put(ical.PropDateTimeEnd, start.Add(d))
+	c.Props.Set(icaltime.FormatProperty(ical.PropRecurrenceID, instance.RecurrenceID.Wall, rid.Instant))
+	if dueOnly {
+		c.Props.Set(icaltime.FormatProperty(ical.PropDue, instance.StartWall, instance.Start))
+		return c, nil
 	}
-	return c
+	c.Props.Set(icaltime.FormatProperty(ical.PropDateTimeStart, instance.StartWall, instance.Start))
+	if master.Name == ical.CompJournal {
+		return c, nil
+	}
+	durationSource := src
+	if durationSource.Props.Get(ical.PropDateTimeEnd) == nil && durationSource.Props.Get(ical.PropDue) == nil && durationSource.Props.Get(ical.PropDuration) == nil {
+		durationSource = master
+	}
+	duration := durationSource.Props.Get(ical.PropDuration)
+	if duration != nil && durationSource.Props.Get(ical.PropDateTimeEnd) == nil && durationSource.Props.Get(ical.PropDue) == nil &&
+		(instance.StartWall.Form == icaltime.FormFloating || instance.StartWall.Form == icaltime.FormDate) {
+		c.Props.Set(cloneCalendarProperty(duration))
+		return c, nil
+	}
+	if !instance.End.After(instance.Start) {
+		return c, nil
+	}
+	name := ical.PropDateTimeEnd
+	if master.Name == ical.CompToDo && (durationSource.Props.Get(ical.PropDue) != nil || duration != nil) {
+		name = ical.PropDue
+	}
+	c.Props.Set(icaltime.FormatProperty(name, instance.EndWall, instance.End))
+	return c, nil
 }

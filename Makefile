@@ -3,8 +3,11 @@
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 PLATFORMS ?= linux/amd64 linux/arm64 linux/arm darwin/amd64 darwin/arm64 freebsd/amd64
 LDFLAGS    = -s -w -X main.version=$(VERSION)
+GENERATED_FILES := internal/icaltime/windows_zones_gen.go \
+	internal/icaltime/testdata/zoneinfo.zip \
+	internal/icaltime/testdata/zoneinfo.source.json
 
-.PHONY: build test release clean
+.PHONY: build test release clean generate check-generated update-tzdata
 
 build:
 	CGO_ENABLED=0 go build -ldflags '$(LDFLAGS)' -o whitegopher ./cmd/whitegopher
@@ -13,6 +16,18 @@ build:
 test:
 	go vet ./...
 	go test -p 1 ./...
+
+generate:
+	go generate ./internal/icaltime
+
+check-generated: generate
+	go test ./internal/gen/windowszones ./internal/gen/tzdata ./internal/icaltime
+	git diff --exit-code -- $(GENERATED_FILES)
+
+update-tzdata:
+	@test -n "$(GO_TZ_SOURCE_COMMIT)" || { echo "set GO_TZ_SOURCE_COMMIT to the full Go source commit"; exit 1; }
+	cd internal/icaltime && go run ../gen/tzdata -update -commit "$(GO_TZ_SOURCE_COMMIT)"
+	$(MAKE) generate
 
 # dist/whitegopher_<version>_<os>_<arch>.tar.gz plus dist/SHA256SUMS
 release:

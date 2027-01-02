@@ -7,7 +7,8 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Top-Ranger/whitegopher/internal/index"
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
+	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
@@ -24,91 +25,97 @@ func overlapsWindow(s, e, rs, re time.Time) bool {
 	return s.Before(re) && e.After(rs)
 }
 
-// busyInstances expands the components of one object (all sharing a UID:
-// the master plus recurrence overrides) into busy periods within [rs, re).
-// isMe tells whether a calendar address belongs to the user whose
-// availability is computed; events they declined do not count.
 func busyInstances(comps []*ical.Component, rs, re time.Time, isMe func(string) bool) []Period {
-	var master *ical.Component
-	var overrides []*ical.Component
-	for _, c := range comps {
+	cal := ical.NewCalendar()
+	cal.Children = comps
+	return busyCalendar(cal, rs, re, isMe, nil)
+}
+
+func eventSeriesMaster(comps []*ical.Component, override *ical.Component) *ical.Component {
+	uid, err := override.Props.Text(ical.PropUID)
+	if err != nil || uid == "" {
+		return nil
+	}
+	for _, candidate := range comps {
+		if candidate == override || candidate.Name != ical.CompEvent || candidate.Props.Get(ical.PropRecurrenceID) != nil {
+			continue
+		}
+		otherUID, err := candidate.Props.Text(ical.PropUID)
+		if err == nil && otherUID == uid {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func busyComponent(c *ical.Component, isMe func(string) bool) (counts, tentative bool) {
+	if strings.EqualFold(getValue(c, ical.PropTransparency), "TRANSPARENT") {
+		return false, false
+	}
+	status := strings.ToUpper(getValue(c, ical.PropStatus))
+	if status == "CANCELLED" {
+		return false, false
+	}
+	tentative = status == "TENTATIVE"
+	for _, a := range c.Props.Values(ical.PropAttendee) {
+		if !isMe(a.Value) {
+			continue
+		}
+		switch strings.ToUpper(a.Params.Get(ical.ParamParticipationStatus)) {
+		case "DECLINED":
+			return false, false
+		case "TENTATIVE":
+			tentative = true
+		}
+	}
+	return true, tentative
+}
+
+func potentiallyBusySeries(comps []*ical.Component, master *ical.Component, isMe func(string) bool) bool {
+	for _, candidate := range comps {
+		if candidate.Name != ical.CompEvent || candidate != master && eventSeriesMaster(comps, candidate) != master {
+			continue
+		}
+		if counts, _ := busyComponent(candidate, isMe); counts {
+			return true
+		}
+	}
+	return false
+}
+
+func busyCalendar(cal *ical.Calendar, rs, re time.Time, isMe func(string) bool, fallback *icaltime.Fallback) []Period {
+	evaluator, evalErr := icaltime.NewEvaluator(cal, fallback)
+	window := icaltime.Window{Start: rs, End: re}
+	var out []Period
+	process := func(master *ical.Component) {
+		if evalErr != nil {
+			if potentiallyBusySeries(cal.Children, master, isMe) {
+				out = append(out, Period{Start: rs, End: re})
+			}
+			return
+		}
+		result := evaluator.Occurrences(master, window)
+		if !result.Complete() {
+			if potentiallyBusySeries(cal.Children, master, isMe) {
+				out = append(out, Period{Start: rs, End: re})
+			}
+			return
+		}
+		for _, instance := range result.Instances {
+			counts, tentative := busyComponent(instance.Source, isMe)
+			if counts {
+				out = append(out, Period{Start: instance.Start, End: instance.End, Tentative: tentative})
+			}
+		}
+	}
+	for _, c := range cal.Children {
 		if c.Name != ical.CompEvent {
 			continue
 		}
-		if c.Props.Get(ical.PropRecurrenceID) != nil {
-			overrides = append(overrides, c)
-		} else if master == nil {
-			master = c
+		if c.Props.Get(ical.PropRecurrenceID) != nil && eventSeriesMaster(cal.Children, c) != nil {
+			continue
 		}
-	}
-	busy := func(c *ical.Component) (counts, tentative bool) {
-		if strings.EqualFold(getValue(c, ical.PropTransparency), "TRANSPARENT") {
-			return false, false
-		}
-		status := strings.ToUpper(getValue(c, ical.PropStatus))
-		if status == "CANCELLED" {
-			return false, false
-		}
-		tentative = status == "TENTATIVE"
-		for _, a := range c.Props.Values(ical.PropAttendee) {
-			if !isMe(a.Value) {
-				continue
-			}
-			switch strings.ToUpper(a.Params.Get(ical.ParamParticipationStatus)) {
-			case "DECLINED":
-				return false, false
-			case "TENTATIVE":
-				tentative = true
-			}
-		}
-		return true, tentative
-	}
-
-	var out []Period
-	var rids []time.Time
-	for _, o := range overrides {
-		if t, err := o.Props.Get(ical.PropRecurrenceID).DateTime(time.UTC); err == nil {
-			rids = append(rids, t)
-		}
-		counts, tent := busy(o)
-		if s, e, ok := index.Span(o); ok && counts && overlapsWindow(s, e, rs, re) {
-			out = append(out, Period{s, e, tent})
-		}
-	}
-	if master == nil {
-		return out
-	}
-	counts, tent := busy(master)
-	s, e, ok := index.Span(master)
-	if !counts || !ok {
-		return out
-	}
-	d := e.Sub(s)
-	starts := []time.Time{s}
-	capped := false
-	if set, err := master.RecurrenceSet(time.UTC); err == nil && set != nil {
-		var complete bool
-		starts, complete = index.BetweenCapped(set.Iterator(), rs.Add(-d), re, true, index.MaxRecurrenceInstances)
-		capped = !complete
-	} else if master.Props.Get(ical.PropRecurrenceDates) != nil {
-		for _, p := range master.Props.Values(ical.PropRecurrenceDates) {
-			if t, err := p.DateTime(time.UTC); err == nil {
-				starts = append(starts, t)
-			}
-		}
-	}
-	if capped {
-		out = append(out, Period{rs, re, tent})
-		return out
-	}
-	for _, t := range starts {
-		replaced := false
-		for _, r := range rids {
-			replaced = replaced || r.Equal(t)
-		}
-		if !replaced && overlapsWindow(t, t.Add(d), rs, re) {
-			out = append(out, Period{t, t.Add(d), tent})
-		}
+		process(c)
 	}
 	return out
 }
@@ -169,22 +176,37 @@ func union(ps []Period) []Period {
 	return out
 }
 
-// FreeBusy computes u's busy time in [start, end) over the given calendars.
-// Transparent calendars are skipped.
+func freeBusyFallback(c store.Collection) (*icaltime.Fallback, error) {
+	if c.Timezone == "" {
+		return nil, nil
+	}
+	zone, err := icaltime.ParseTimezone([]byte(c.Timezone))
+	if err != nil {
+		return nil, err
+	}
+	return &icaltime.Fallback{Zone: zone, Source: icaltime.ZoneSourceCollection}, nil
+}
+
 // FreeBusyObject computes the busy periods of a single calendar object
 // within [start, end): RFC 4791 7.10 allows the free-busy-query REPORT to
 // target a calendar object resource directly.
-func (s *Service) FreeBusyObject(u store.User, data []byte, start, end time.Time) (busy, tentative []Period, err error) {
-	cal, err := decode(data)
+func (s *Service) FreeBusyObject(u store.User, c store.Collection, o store.Object, start, end time.Time) (busy, tentative []Period, err error) {
+	cal, err := sharing.CalendarForUser(s.Store, u, c, o)
+	if err != nil {
+		return nil, nil, err
+	}
+	fallback, err := freeBusyFallback(c)
 	if err != nil {
 		return nil, nil, err
 	}
 	isMe := func(addr string) bool { return s.isUser(addr, u) }
-	all := busyInstances(schedulable(cal), start, end, isMe)
+	all := busyCalendar(cal, start, end, isMe, fallback)
 	busy, tentative = mergePeriods(all, start, end)
 	return busy, tentative, nil
 }
 
+// FreeBusy computes u's busy time in [start, end) over the given calendars.
+// Transparent calendars are skipped.
 func (s *Service) FreeBusy(u store.User, colls []store.Collection, start, end time.Time) (busy, tentative []Period, err error) {
 	from, to := start.Unix(), end.Unix()
 	isMe := func(addr string) bool { return s.isUser(addr, u) }
@@ -193,16 +215,20 @@ func (s *Service) FreeBusy(u store.User, colls []store.Collection, start, end ti
 		if c.Kind != store.KindCalendar || c.Transparent {
 			continue
 		}
+		fallback, err := freeBusyFallback(c)
+		if err != nil {
+			return nil, nil, err
+		}
 		objs, err := s.Store.QueryObjects(c.ID, "VEVENT", &from, &to)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, o := range objs {
-			cal, err := decode(o.Data)
+			cal, err := sharing.CalendarForUser(s.Store, u, c, o)
 			if err != nil {
-				continue
+				return nil, nil, err
 			}
-			all = append(all, busyInstances(schedulable(cal), start, end, isMe)...)
+			all = append(all, busyCalendar(cal, start, end, isMe, fallback)...)
 		}
 	}
 	busy, tentative = mergePeriods(all, start, end)

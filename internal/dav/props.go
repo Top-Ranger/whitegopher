@@ -10,7 +10,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Top-Ranger/whitegopher/internal/index"
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
@@ -421,34 +421,28 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 	return true, true
 }
 
+func parseTimezone(data string) (*ical.Component, bool) {
+	zone, err := icaltime.ParseTimezone([]byte(data))
+	return zone, err == nil
+}
+
+func collectionFallback(c store.Collection) *icaltime.Fallback {
+	if c.Timezone == "" {
+		return nil
+	}
+	zone, ok := parseTimezone(c.Timezone)
+	if !ok {
+		return nil
+	}
+	return &icaltime.Fallback{Zone: zone, Source: icaltime.ZoneSourceCollection}
+}
+
 // validTimezone reports whether data is a valid CALDAV:calendar-timezone
 // value (RFC 4791 5.2.2): an iCalendar object with exactly one VTIMEZONE
 // component, which must carry a TZID.
 func validTimezone(data string) bool {
-	cal, err := index.Parse([]byte(data))
-	if err != nil {
-		return false
-	}
-	if v, _ := cal.Props.Text(ical.PropVersion); v != "2.0" {
-		return false
-	}
-	var tz *ical.Component
-	for _, ch := range cal.Children {
-		if ch.Name != ical.CompTimezone {
-			return false
-		}
-		if tz != nil {
-			return false
-		}
-		tz = ch
-	}
-	if tz == nil {
-		return false
-	}
-	if v, _ := tz.Props.Text(ical.PropTimezoneID); strings.TrimSpace(v) == "" {
-		return false
-	}
-	return true
+	_, ok := parseTimezone(data)
+	return ok
 }
 
 // The collations the server supports and therefore advertises on collections
@@ -480,7 +474,7 @@ func withData(r resource, c store.Collection, o store.Object, pf propfind) resou
 		return r
 	}
 	if c.Kind == store.KindCalendar {
-		r.props[cal("calendar-data")] = esc(string(xmlSafeCalendarData(pf.calData.render(o.Data))))
+		r.props[cal("calendar-data")] = esc(string(xmlSafeCalendarData(pf.calData.render(o.Data, pf.fallback))))
 	} else {
 		// RFC 6352 5.1: when the requested address-data version differs
 		// from the stored one the server cannot convert, so the response

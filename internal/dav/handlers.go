@@ -2,6 +2,7 @@ package dav
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -637,7 +638,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 	}
 	o := store.Object{
 		CollectionID: c.ID, URI: t.uri, UID: p.UID, ETag: index.ETag(data), Data: data,
-		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
+		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last, TimeIndexVersion: p.TimeIndexVersion,
 	}
 	// Scheduling acts for the owner: a read-write sharee edits on the owner's
 	// behalf, so invitations and replies go out as the owner.
@@ -776,9 +777,12 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 					}
 				}
 				o.ETag = index.ETag(o.Data)
+				o.TimeIndexVersion = index.CurrentIndexVersion
+				o.FirstOcc, o.LastOcc = sql.NullInt64{}, sql.NullInt64{}
 				if merged, bad := index.Calendar(o.Data, strings.Split(c.Components, ",")); bad == "" {
 					o.UID, o.Component = merged.UID, merged.Component
 					o.FirstOcc, o.LastOcc = merged.First, merged.Last
+					o.TimeIndexVersion = merged.TimeIndexVersion
 				}
 				oldData, prev = current.Data, current
 				return o
@@ -811,8 +815,11 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u store.User, t tar
 		noReply := strings.EqualFold(strings.TrimSpace(r.Header.Get("Schedule-Reply")), "F")
 		if rewritten := s.sched().ProcessPut(actor, oldData, o.Data, noReply); rewritten != nil {
 			o.Data, o.ETag = rewritten, index.ETag(rewritten)
+			o.TimeIndexVersion = index.CurrentIndexVersion
+			o.FirstOcc, o.LastOcc = sql.NullInt64{}, sql.NullInt64{}
 			if p, bad := index.Calendar(rewritten, strings.Split(c.Components, ",")); bad == "" {
 				o.FirstOcc, o.LastOcc = p.First, p.Last
+				o.TimeIndexVersion = p.TimeIndexVersion
 			}
 			if _, err := s.Store.PutObject(o, store.PutCond{KeepScheduleTag: true}); err != nil {
 				s.fail(w, r, err)
@@ -1178,7 +1185,7 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	var p index.Parsed
 	var bad string
 	if notificationTransfer {
-		p.UID, p.Component, p.First, p.Last = obj.UID, obj.Component, obj.FirstOcc, obj.LastOcc
+		p = index.Parsed{UID: obj.UID, Component: obj.Component, TimeIndexVersion: index.CurrentIndexVersion}
 	} else if dc.Kind == store.KindCalendar {
 		p, bad = index.Calendar(data, strings.Split(dc.Components, ","))
 	} else {
@@ -1217,7 +1224,7 @@ func (s *Server) copyMove(w http.ResponseWriter, r *http.Request, u store.User, 
 	}
 	no := store.Object{
 		CollectionID: dc.ID, URI: dt.uri, UID: p.UID, ETag: index.ETag(data), Data: data,
-		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last,
+		Component: p.Component, FirstOcc: p.First, LastOcc: p.Last, TimeIndexVersion: p.TimeIndexVersion,
 	}
 	if obj.ScheduleTag != "" {
 		// RFC 6638 3.2.10: copying or moving a scheduling object resource

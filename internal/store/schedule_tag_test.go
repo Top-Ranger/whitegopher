@@ -1,9 +1,11 @@
 package store_test
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 	"github.com/Top-Ranger/whitegopher/internal/storetest"
 )
@@ -19,6 +21,9 @@ func TestScheduleTagMergeUsesCurrentObject(t *testing.T) {
 	replacement.ETag = "new-etag"
 	replacement.Data = []byte("new")
 	replacement.ScheduleTag = "new-tag"
+	replacement.FirstOcc = sql.NullInt64{Int64: 100, Valid: true}
+	replacement.LastOcc = sql.NullInt64{Int64: 200, Valid: true}
+	replacement.TimeIndexVersion = 1
 	called := false
 	created, err := st.PutObject(replacement, store.PutCond{
 		IfScheduleTag: func(tag string) bool { return tag == "old-tag" },
@@ -41,6 +46,9 @@ func TestScheduleTagMergeUsesCurrentObject(t *testing.T) {
 	}
 	if string(got.Data) != "merged" || got.ETag != "merged-etag" || got.ScheduleTag != "new-tag" {
 		t.Fatalf("merged object = %+v", got)
+	}
+	if got.TimeIndexVersion != icaltime.CurrentIndexVersion || got.FirstOcc.Valid || got.LastOcc.Valid {
+		t.Fatalf("merge relabeled stale bounds: %+v", got)
 	}
 
 	staleCalled := false

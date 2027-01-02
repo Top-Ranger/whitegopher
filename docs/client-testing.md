@@ -67,6 +67,7 @@ GNU date). Re-running it is safe; `--clean` removes the three collections.
 |---|---|
 | `allday.ics` | all-day event spanning two days, transparent |
 | `weekly-berlin.ics` | weekly series in `Europe/Berlin` with one deleted occurrence (`EXDATE`) and one moved to 11:00 (override) |
+| `windows-exchange.ics` | the same recurrence pattern with an Exchange-style `W. Europe Standard Time` zone, deletion, and moved override |
 | `newyork.ics` | event in `America/New_York` (15:00 there) |
 | `floating.ics` | no time zone at all |
 | `rich.ics` | unicode, escapes, long folded description, alarm, location, URL, category, class |
@@ -329,6 +330,9 @@ message text); the capture/log excerpt; whether it reproduces.
 
 ## 4. Record the results
 
+Current phase-1 timezone evidence and the unrun real-client release gates are
+tracked in [timezone-results.md](client-testing/timezone-results.md).
+
 Copy this table into an issue or a notes file and fill it in. Record the exact
 client and OS versions with the table, and put issue/evidence links in the last
 column. Feel free to add a column if you use a different client. Use
@@ -546,7 +550,7 @@ When something fails, this tells you where in White Gopher to look first.
 | `403`/`409`/`412` on PUT | `internal/dav/handlers.go` `put` and `internal/index/index.go` (validation: `METHOD`, UID, component type, `valid-calendar-data`); preconditions on `If-Match`. The error body names the precondition. |
 | Items missing/duplicated after sync | `changes` table; `sync-collection` in `internal/dav/report.go`; `PutObject`/`DeleteObject` in `internal/store/objects.go`. |
 | Wrong times / recurrences | `internal/index/index.go` (`Span`, `occurrenceBounds`), `internal/dav/calfilter.go` (`overlaps`), `internal/sched/freebusy.go` (`busyInstances`). Compare the stored object (`q`) with what the client sent (capture). |
-| Query returns too few/many events | `calendar-query` filters in `internal/dav/calfilter.go`; SQL prefilter in `QueryObjects`. Non-IANA `TZID`s are unindexed but still evaluated. |
+| Query returns too few/many events | `calendar-query` filters in `internal/dav/calfilter.go`; SQL prefilter in `QueryObjects`. Floating/DATE and unknown-zone objects are unindexed but still evaluated. |
 | Invitations not delivered / not answered | `internal/sched/service.go` (`ProcessPut`, `deliver`), `internal/sched/apply.go`; the user's **email** (case-insensitive, exact); inbox rows (`itip-…`); `SCHEDULE-STATUS` on the organizer's copy tells the delivery result (`1.2` delivered, `1.1` sent by email, `3.7` unknown/unrecognized address, `5.1` service unavailable, `5.3` scheduling rejected by policy). |
 | Free-busy empty | `internal/sched/outbox.go` (`HandleOutbox`), `freebusy.go`; calendar marked transparent; events declined or `TRANSP:TRANSPARENT`. |
 | Share not visible / writable when it shouldn't be | `internal/store/shares.go`, `internal/dav/props.go` (`privFor`, `sharingProps`), write checks in `handlers.go` (`c.Access`). |

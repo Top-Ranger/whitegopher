@@ -133,9 +133,10 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
   including `prop novalue="yes"`, which returns the property name and
   parameters with a trailing `:` and no value, RFC 4791 9.6.4; an empty
   `comp` returns the component with all its properties), `expand`
-  (instances of a series within a window, in UTC, or as dates for all-day
-  events; the moved instances of overrides at their new time) and
-  `limit-recurrence-set`, in `calendar-query`, `calendar-multiget` and
+  (instances of a series within a window; UTC and zone-referenced DATE-TIME
+  values become UTC, floating values remain floating, and all-day values remain
+  DATE; moved overrides appear at their new time) and `limit-recurrence-set`,
+  in `calendar-query`, `calendar-multiget` and
   `sync-collection`. Malformed `expand`/`limit-recurrence-set` attributes
   (non-UTC, `end` not after `start`) get `400` (RFC 4791 9.6.5/9.6.6).
 - Partial `address-data` in `addressbook-query`, `addressbook-multiget`
@@ -156,16 +157,21 @@ Limits: the rate limit is in memory and per process. No LDAP/OIDC, no WebAuthn/p
 - Collections and objects both advertise their reports in
   `supported-report-set` (RFC 4791 §2, RFC 6352 §3).
 
-Limits: the `timezone` element of a `calendar-query` is ignored, so floating
-times are matched as UTC. Floating-time/`VTIMEZONE`-aware filtering is deferred
-rather than adding a timezone-database runtime dependency; the current
-`go-ical` blocker and possible future work are recorded in
-[roadmap.md](roadmap.md); quotas count object data only, are checked just before a write (so
-concurrent uploads can overshoot slightly) and do not stop scheduling from
-delivering invitations into a full mailbox; a time-range query
-matches a moved recurrence instance at its original time too (rare false
-positive); times with non-IANA `TZID`s (e.g. Windows zone names) are treated as
-unindexed, which keeps queries correct but slower;
+Limits: `calendar-query` filtering supports floating `DATE`/`DATE-TIME` values
+with query-over-collection-over-UTC fallback, vendored IANA zones, fixed-offset
+`VTIMEZONE` components, and common Windows aliases. Expansion, recurrence and
+period limiting, free-busy, and scheduling use the same evaluator. Arbitrary
+DST-bearing `VTIMEZONE` rules and the full component/property time-range matrix
+remain unimplemented; the phase-3 proposal is on hold. Unknown, unsupported,
+and incomplete evaluations can fail open and return extra objects. Automated
+`19d.8` conformance passes; real-client results remain incomplete and are
+tracked in [timezone-results.md](client-testing/timezone-results.md). See
+[time-handling.md](time-handling.md) for the exact current boundary and
+[roadmap.md](roadmap.md) for high-level priorities. Quotas count object data
+only, are checked just before a write (so concurrent uploads can overshoot
+slightly) and do not stop scheduling from delivering invitations into a full mailbox;
+floating/DATE and unknown-zone
+objects remain unindexed, which keeps queries correct but slower;
 only `text/calendar` and `text/vcard` are served (PUT additionally accepts the
 legacy `text/x-vcard` alias, see above); if a series cannot be expanded
 reliably when `expand` is requested (unknown `TZID`, more instances than the

@@ -7,6 +7,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
@@ -162,8 +163,9 @@ func (s *Service) HandleOutbox(u store.User, body []byte, recipients []string) (
 		if method != "REQUEST" {
 			return nil, ErrInvalidMessage
 		}
-		start, e1 := dateTime(first, ical.PropDateTimeStart)
-		end, e2 := dateTime(first, ical.PropDateTimeEnd)
+		evaluator, _ := icaltime.NewEvaluator(cal, nil)
+		start, e1 := dateTime(first, ical.PropDateTimeStart, evaluator)
+		end, e2 := dateTime(first, ical.PropDateTimeEnd, evaluator)
 		if e1 != nil || e2 != nil || !end.After(start) {
 			return nil, ErrInvalidMessage
 		}
@@ -209,10 +211,21 @@ func contains(l []string, s string) bool {
 	return false
 }
 
-func dateTime(c *ical.Component, name string) (time.Time, error) {
+func dateTime(c *ical.Component, name string, evaluators ...*icaltime.Evaluator) (time.Time, error) {
 	p := c.Props.Get(name)
 	if p == nil {
 		return time.Time{}, errors.New("missing " + name)
 	}
-	return p.DateTime(time.UTC)
+	var evaluator *icaltime.Evaluator
+	if len(evaluators) != 0 {
+		evaluator = evaluators[0]
+	} else {
+		cal := ical.NewCalendar()
+		cal.Children = []*ical.Component{c}
+		evaluator, _ = icaltime.NewEvaluator(cal, nil)
+	}
+	if evaluator == nil {
+		return time.Time{}, errors.New("invalid " + name)
+	}
+	return evaluator.DateTime(p)
 }

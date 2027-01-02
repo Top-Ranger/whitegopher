@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"sort"
+
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 )
 
 var ErrQuota = errors.New("store: quota exceeded")
@@ -197,9 +199,11 @@ func (s *Store) copyMoveCollection(src Collection, opts CollectionCopyMoveOption
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec(`INSERT INTO objects (collection_id, uri, uid, etag, data, component, first_occ, last_occ, schedule_tag)
-			SELECT ?, uri, uid, etag, data, component, first_occ, last_occ, ? FROM objects WHERE collection_id = ? AND uri = ?`,
-			newID, tag, source.ID, object.uri); err != nil {
+		if _, err := tx.Exec(`INSERT INTO objects (collection_id, uri, uid, etag, data, component, first_occ, last_occ, time_index_version, schedule_tag)
+			SELECT ?, uri, uid, etag, data, component,
+				IF(time_index_version = ?, first_occ, NULL), IF(time_index_version = ?, last_occ, NULL), ?, ?
+			FROM objects WHERE collection_id = ? AND uri = ?`,
+			newID, icaltime.CurrentIndexVersion, icaltime.CurrentIndexVersion, icaltime.CurrentIndexVersion, tag, source.ID, object.uri); err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(`INSERT INTO changes (collection_id, uri, deleted) VALUES (?, ?, 0)`, newID, object.uri); err != nil {

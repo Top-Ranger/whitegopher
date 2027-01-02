@@ -8,7 +8,7 @@ import (
 	"github.com/emersion/go-ical"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/Top-Ranger/whitegopher/internal/index"
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 )
 
 // validate checks the filter tree: time-ranges must be UTC date-times
@@ -217,11 +217,42 @@ func (tm *textMatch) matchProperty(property *ical.Prop) bool {
 	return matched != (tm.Negate == "yes")
 }
 
+type filterStats struct {
+	unknownZones int
+	incomplete   map[string]int
+}
+
+func (s *filterStats) observe(err error) {
+	if s == nil || err == nil {
+		return
+	}
+	status := icaltime.StatusOf(err)
+	if status == icaltime.StatusUnknownZone {
+		s.unknownZones++
+		return
+	}
+	switch status {
+	case icaltime.StatusResolved:
+		return
+	case icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusInvalidValue:
+	default:
+		status = icaltime.StatusError
+	}
+	if s.incomplete == nil {
+		s.incomplete = make(map[string]int)
+	}
+	s.incomplete[string(status)]++
+}
+
 // matchComp reports whether component c satisfies filter f (whose name is
 // assumed to have been matched against c by the caller).
-func matchComp(c *ical.Component, f compFilter) bool {
+func matchComp(c *ical.Component, f compFilter, evaluator *icaltime.Evaluator) bool {
+	return matchCompObserved(c, f, evaluator, nil)
+}
+
+func matchCompObserved(c *ical.Component, f compFilter, evaluator *icaltime.Evaluator, stats *filterStats) bool {
 	for _, pf := range f.PropFilters {
-		if !matchProp(c, pf) {
+		if !matchPropObserved(c, pf, evaluator, stats) {
 			return false
 		}
 	}
@@ -247,10 +278,10 @@ func matchComp(c *ical.Component, f compFilter) bool {
 		}
 		found := false
 		for _, ch := range same {
-			if !matchComp(ch, compFilter{PropFilters: cf.PropFilters, CompFilters: cf.CompFilters}) {
+			if !matchCompObserved(ch, compFilter{PropFilters: cf.PropFilters, CompFilters: cf.CompFilters}, evaluator, stats) {
 				continue
 			}
-			if cf.TimeRange == nil || overlaps(ch, rs, re) {
+			if cf.TimeRange == nil || overlapsObserved(ch, rs, re, evaluator, stats) {
 				found = true
 				break
 			}
@@ -262,7 +293,11 @@ func matchComp(c *ical.Component, f compFilter) bool {
 	return true
 }
 
-func matchProp(c *ical.Component, pf propFilter) bool {
+func matchProp(c *ical.Component, pf propFilter, evaluator *icaltime.Evaluator) bool {
+	return matchPropObserved(c, pf, evaluator, nil)
+}
+
+func matchPropObserved(c *ical.Component, pf propFilter, evaluator *icaltime.Evaluator, stats *filterStats) bool {
 	props := c.Props.Values(strings.ToUpper(pf.Name))
 	if pf.IsNotDefined != nil {
 		return len(props) == 0
@@ -274,9 +309,19 @@ func matchProp(c *ical.Component, pf propFilter) bool {
 		}
 		if pf.TimeRange != nil {
 			rs, re, err := pf.TimeRange.bounds()
-			t, err2 := p.DateTime(time.UTC)
-			if err != nil || err2 != nil || (!rs.IsZero() && t.Before(rs)) || (!re.IsZero() && !t.Before(re)) {
+			if err != nil {
 				continue
+			}
+			if evaluator != nil {
+				t, resolveErr := evaluator.DateTime(p)
+				if resolveErr != nil {
+					stats.observe(resolveErr)
+					if !timeEvaluationFailsOpen(resolveErr) {
+						continue
+					}
+				} else if (!rs.IsZero() && t.Before(rs)) || (!re.IsZero() && !t.Before(re)) {
+					continue
+				}
 			}
 		}
 		okParams := true
@@ -305,6 +350,15 @@ func matchProp(c *ical.Component, pf propFilter) bool {
 	return false
 }
 
+func timeEvaluationFailsOpen(err error) bool {
+	switch icaltime.StatusOf(err) {
+	case icaltime.StatusUnknownZone, icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusError:
+		return true
+	default:
+		return false
+	}
+}
+
 // overlapsSpan implements the RFC 4791 9.9 overlap test for one instance.
 func overlapsSpan(s, e, rs, re time.Time) bool {
 	if s.Equal(e) { // zero-length: start must lie in [rs, re)
@@ -313,61 +367,47 @@ func overlapsSpan(s, e, rs, re time.Time) bool {
 	return (re.IsZero() || s.Before(re)) && (rs.IsZero() || e.After(rs))
 }
 
-// overlaps reports whether any instance of c overlaps [rs, re). Recurrence
-// overrides are evaluated as separate components, so an instance moved by an
-// override can still match at its original time (a rare false positive).
-func overlaps(c *ical.Component, rs, re time.Time) bool {
+// overlaps reports whether any instance of c overlaps [rs, re).
+func overlaps(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator) bool {
+	return overlapsObserved(c, rs, re, evaluator, nil)
+}
+
+func overlapsObserved(c *ical.Component, rs, re time.Time, evaluator *icaltime.Evaluator, stats *filterStats) bool {
 	if c.Name == ical.CompFreeBusy {
 		// RFC 4791 9.9: for VFREEBUSY the time-range test applies to
 		// the FREEBUSY periods, not to DTSTART/DTEND.
+		if evaluator == nil {
+			return true
+		}
 		for _, p := range c.Props.Values(ical.PropFreeBusy) {
 			for _, period := range strings.Split(p.Value, ",") {
-				if s, e, ok := index.ParsePeriod(strings.TrimSpace(period)); ok && overlapsSpan(s, e, rs, re) {
+				span, err := evaluator.Period(&p, strings.TrimSpace(period))
+				if err != nil {
+					stats.observe(err)
+					if timeEvaluationFailsOpen(err) {
+						return true
+					}
+					continue
+				}
+				if overlapsSpan(span.Start, span.End, rs, re) {
 					return true
 				}
 			}
 		}
 		return false
 	}
-	s, e, ok := index.Span(c)
-	if !ok {
-		return true // can't tell; err on the side of inclusion
-	}
-	if overlapsSpan(s, e, rs, re) {
+	if evaluator == nil {
 		return true
 	}
-	d := e.Sub(s)
-	for _, p := range c.Props.Values(ical.PropRecurrenceDates) {
-		if t, err := p.DateTime(time.UTC); err != nil || overlapsSpan(t, t.Add(d), rs, re) {
+	result := evaluator.Occurrences(c, icaltime.Window{Start: rs, End: re})
+	if !result.Complete() {
+		stats.observe(result.Err)
+		return true
+	}
+	for _, instance := range result.Instances {
+		if instance.Source == c && overlapsSpan(instance.Start, instance.End, rs, re) {
 			return true
 		}
 	}
-	if c.Props.Get(ical.PropRecurrenceRule) == nil {
-		return false
-	}
-	set, err := c.RecurrenceSet(time.UTC)
-	if err != nil || set == nil {
-		return true
-	}
-	lo := rs.Add(-d)
-	switch {
-	case !re.IsZero():
-		if rs.IsZero() {
-			lo = s.Add(-time.Second)
-		}
-		ts, ok := index.BetweenCapped(set.Iterator(), lo, re, true, index.MaxRecurrenceInstances)
-		if !ok {
-			return true // too many instances to check; err on the side of inclusion
-		}
-		for _, t := range ts {
-			if overlapsSpan(t, t.Add(d), rs, re) {
-				return true
-			}
-		}
-		return false
-	case !rs.IsZero():
-		t, ok := index.AfterCapped(set.Iterator(), lo, true, index.MaxRecurrenceInstances)
-		return ok && !t.IsZero()
-	}
-	return true
+	return false
 }

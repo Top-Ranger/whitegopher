@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 )
 
 var ErrPrecondition = errors.New("store: precondition failed")
@@ -27,8 +29,9 @@ type Object struct {
 	// FirstOcc and LastOcc are unix seconds bounding the object's
 	// occurrences. NULL means unknown or unbounded: queries must treat such
 	// objects as candidates.
-	FirstOcc sql.NullInt64
-	LastOcc  sql.NullInt64
+	FirstOcc         sql.NullInt64
+	LastOcc          sql.NullInt64
+	TimeIndexVersion int
 	// Modified is the last write time in unix seconds (0 when not loaded).
 	Modified int64
 }
@@ -56,6 +59,15 @@ type PutCond struct {
 	MergeScheduleTag func(current Object) Object
 }
 
+func normalizeTimeIndex(o Object) Object {
+	if o.TimeIndexVersion != icaltime.CurrentIndexVersion {
+		o.TimeIndexVersion = icaltime.CurrentIndexVersion
+		o.FirstOcc = sql.NullInt64{}
+		o.LastOcc = sql.NullInt64{}
+	}
+	return o
+}
+
 // PutObject creates or replaces o and logs a change. created reports
 // whether the object is new. Deadlocks and lock wait timeouts are retried a
 // bounded number of times (see retryDeadlock).
@@ -69,6 +81,7 @@ func (s *Store) PutObject(o Object, cond PutCond) (created bool, err error) {
 }
 
 func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
+	o = normalizeTimeIndex(o)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return false, err
@@ -104,7 +117,7 @@ func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 		return false, ErrPrecondition
 	}
 	if cond.MergeScheduleTag != nil && exists {
-		o = cond.MergeScheduleTag(current)
+		o = normalizeTimeIndex(cond.MergeScheduleTag(current))
 	}
 
 	if !cond.AllowDupUID && o.UID != "" {
@@ -125,13 +138,13 @@ func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 	}
 
 	_, err = tx.Exec(
-		`INSERT INTO objects (collection_id, uri, uid, etag, data, component, first_occ, last_occ, schedule_tag)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO objects (collection_id, uri, uid, etag, data, component, first_occ, last_occ, time_index_version, schedule_tag)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON DUPLICATE KEY UPDATE
 		   uid = VALUES(uid), etag = VALUES(etag), data = VALUES(data), component = VALUES(component),
-		   first_occ = VALUES(first_occ), last_occ = VALUES(last_occ),
+		   first_occ = VALUES(first_occ), last_occ = VALUES(last_occ), time_index_version = VALUES(time_index_version),
 		   schedule_tag = IF(?, schedule_tag, VALUES(schedule_tag)), updated_at = CURRENT_TIMESTAMP`,
-		o.CollectionID, o.URI, o.UID, o.ETag, o.Data, o.Component, o.FirstOcc, o.LastOcc, o.ScheduleTag, cond.KeepScheduleTag)
+		o.CollectionID, o.URI, o.UID, o.ETag, o.Data, o.Component, o.FirstOcc, o.LastOcc, o.TimeIndexVersion, o.ScheduleTag, cond.KeepScheduleTag)
 	if err != nil {
 		return false, fmt.Errorf("put object: %w", err)
 	}
@@ -141,11 +154,11 @@ func (s *Store) putObject(o Object, cond PutCond) (created bool, err error) {
 	return !exists, tx.Commit()
 }
 
-const objMeta = `id, collection_id, uri, uid, etag, length(data), component, first_occ, last_occ, schedule_tag, UNIX_TIMESTAMP(updated_at)`
+const objMeta = `id, collection_id, uri, uid, etag, length(data), component, first_occ, last_occ, time_index_version, schedule_tag, UNIX_TIMESTAMP(updated_at)`
 
 func scanObject(sc interface{ Scan(...any) error }, withData bool) (Object, error) {
 	var o Object
-	dest := []any{&o.ID, &o.CollectionID, &o.URI, &o.UID, &o.ETag, &o.Size, &o.Component, &o.FirstOcc, &o.LastOcc, &o.ScheduleTag, &o.Modified}
+	dest := []any{&o.ID, &o.CollectionID, &o.URI, &o.UID, &o.ETag, &o.Size, &o.Component, &o.FirstOcc, &o.LastOcc, &o.TimeIndexVersion, &o.ScheduleTag, &o.Modified}
 	if withData {
 		dest = append(dest, &o.Data)
 	}
@@ -228,7 +241,8 @@ func (s *Store) deleteObject(collectionID int64, uri string, ifMatch func(etag s
 
 // QueryObjects returns objects with data, optionally narrowed by component
 // and an overlap window in unix seconds. Objects with unknown (NULL) bounds
-// always pass the window, so callers must still evaluate precisely.
+// or a different index version always pass the window, so callers must still
+// evaluate precisely.
 func (s *Store) QueryObjects(collectionID int64, component string, from, to *int64) ([]Object, error) {
 	q := `SELECT ` + objMeta + `, data FROM objects WHERE collection_id = ?`
 	args := []any{collectionID}
@@ -237,12 +251,12 @@ func (s *Store) QueryObjects(collectionID int64, component string, from, to *int
 		args = append(args, component)
 	}
 	if from != nil {
-		q += ` AND (last_occ IS NULL OR last_occ >= ?)`
-		args = append(args, *from)
+		q += ` AND (time_index_version <> ? OR last_occ IS NULL OR last_occ >= ?)`
+		args = append(args, icaltime.CurrentIndexVersion, *from)
 	}
 	if to != nil {
-		q += ` AND (first_occ IS NULL OR first_occ <= ?)`
-		args = append(args, *to)
+		q += ` AND (time_index_version <> ? OR first_occ IS NULL OR first_occ <= ?)`
+		args = append(args, icaltime.CurrentIndexVersion, *to)
 	}
 	rows, err := s.DB.Query(q+` ORDER BY uri`, args...)
 	if err != nil {
@@ -287,11 +301,11 @@ func (s *Store) FindByUID(ownerID int64, uid string) (Collection, Object, error)
 	var collID int64
 	var o Object
 	err := s.DB.QueryRow(
-		`SELECT o.collection_id, o.id, o.collection_id, o.uri, o.uid, o.etag, length(o.data), o.component, o.first_occ, o.last_occ, o.data
+		`SELECT o.collection_id, o.id, o.collection_id, o.uri, o.uid, o.etag, length(o.data), o.component, o.first_occ, o.last_occ, o.time_index_version, o.data
 		 FROM objects o JOIN collections c ON c.id = o.collection_id
 		 WHERE c.owner_id = ? AND c.kind = 'calendar' AND c.special = '' AND o.uid = ?
 		 ORDER BY o.id LIMIT 1`, ownerID, uid,
-	).Scan(&collID, &o.ID, &o.CollectionID, &o.URI, &o.UID, &o.ETag, &o.Size, &o.Component, &o.FirstOcc, &o.LastOcc, &o.Data)
+	).Scan(&collID, &o.ID, &o.CollectionID, &o.URI, &o.UID, &o.ETag, &o.Size, &o.Component, &o.FirstOcc, &o.LastOcc, &o.TimeIndexVersion, &o.Data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Collection{}, o, ErrNotFound
 	}

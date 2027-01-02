@@ -14,6 +14,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/index"
 	"github.com/Top-Ranger/whitegopher/internal/netx"
 	"github.com/Top-Ranger/whitegopher/internal/store"
@@ -215,6 +216,7 @@ type schedObject struct {
 	comps     []*ical.Component // VEVENT/VTODO components
 	uid       string
 	organizer *ical.Prop
+	evaluator *icaltime.Evaluator
 }
 
 // parseSched returns nil unless data holds a VEVENT/VTODO with an ORGANIZER
@@ -224,7 +226,8 @@ func parseSched(data []byte) *schedObject {
 	if err != nil {
 		return nil
 	}
-	o := &schedObject{cal: cal}
+	evaluator, _ := icaltime.NewEvaluator(cal, nil)
+	o := &schedObject{cal: cal, evaluator: evaluator}
 	for _, c := range schedulable(cal) {
 		if c.Name != ical.CompEvent && c.Name != ical.CompToDo {
 			return nil
@@ -260,7 +263,17 @@ func (o *schedObject) attendees() (addrs []string, props map[string]*ical.Prop) 
 	return addrs, props
 }
 
-func ridKey(c *ical.Component) string { return getValue(c, ical.PropRecurrenceID) }
+func ridKey(c *ical.Component) string {
+	property := c.Props.Get(ical.PropRecurrenceID)
+	if property == nil {
+		return ""
+	}
+	wall, err := icaltime.ParseWallTime(property)
+	if err != nil {
+		return property.Value
+	}
+	return wall.String()
+}
 
 func partstat(c *ical.Component, isMe func(string) bool) (string, bool) {
 	for _, a := range c.Props.Values(ical.PropAttendee) {
@@ -429,30 +442,49 @@ func (s *Service) cancelCalendar(o *schedObject, whole bool) *ical.Calendar {
 }
 
 // declineInstance builds the component a REPLY uses to decline the
-// recurrence instance starting at t: RFC 6638 3.2.2.1 has the server report
+// recurrence instance identified by wall: RFC 6638 3.2.2.1 has the server report
 // an Attendee's added EXDATE to the Organizer as a declined instance.
-func declineInstance(c *ical.Component, t time.Time) *ical.Component {
+func declineInstance(c *ical.Component, wall icaltime.WallTime, evaluator *icaltime.Evaluator) *ical.Component {
+	if evaluator == nil {
+		return nil
+	}
 	o := cloneComp(c)
-	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates} {
+	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates,
+		ical.PropRecurrenceID, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDue} {
 		o.Props.Del(name)
 	}
-	setProp(o, newProp(ical.PropRecurrenceID, utc(t)))
-	if sp := o.Props.Get(ical.PropDateTimeStart); sp != nil {
-		if start, err := sp.DateTime(time.UTC); err == nil {
-			d := time.Duration(0)
-			if ep := o.Props.Get(ical.PropDateTimeEnd); ep != nil {
-				if end, err2 := ep.DateTime(time.UTC); err2 == nil {
-					d = end.Sub(start)
-				}
-			}
-			setProp(o, newProp(ical.PropDateTimeStart, utc(t)))
-			if d != 0 {
-				setProp(o, newProp(ical.PropDateTimeEnd, utc(t.Add(d))))
-			} else {
-				o.Props.Del(ical.PropDateTimeEnd)
-			}
+	setProp(o, *icaltime.FormatWallProperty(ical.PropRecurrenceID, wall))
+	if c.Props.Get(ical.PropDateTimeStart) == nil {
+		due := c.Props.Get(ical.PropDue)
+		if due == nil {
+			return nil
 		}
+		dueWall, err := icaltime.ParseWallTime(due)
+		if err != nil || dueWall.Form != wall.Form || dueWall.TZID != wall.TZID {
+			return nil
+		}
+		if _, err := evaluator.ResolveWallTime(wall); err != nil {
+			return nil
+		}
+		setProp(o, *icaltime.FormatWallProperty(ical.PropDue, wall))
+		return o
 	}
+	instance, err := evaluator.InstanceForStart(c, wall)
+	if err != nil {
+		return nil
+	}
+	setProp(o, *icaltime.FormatWallProperty(ical.PropDateTimeStart, instance.StartWall))
+	if c.Props.Get(ical.PropDateTimeEnd) == nil && c.Props.Get(ical.PropDue) == nil && c.Props.Get(ical.PropDuration) == nil {
+		return o
+	}
+	if c.Props.Get(ical.PropDuration) != nil {
+		return o
+	}
+	name := ical.PropDateTimeEnd
+	if c.Props.Get(ical.PropDue) != nil {
+		name = ical.PropDue
+	}
+	setProp(o, *icaltime.FormatWallProperty(name, instance.EndWall))
 	return o
 }
 
@@ -499,18 +531,25 @@ func (s *Service) attendeePut(u store.User, old, nw *schedObject) []byte {
 			if oc == nil {
 				continue
 			}
-			seen := map[int64]bool{}
-			for _, p := range oc.Props.Values(ical.PropExceptionDates) {
-				if t, err := p.DateTime(time.UTC); err == nil {
-					seen[t.Unix()] = true
-				}
+			oldExceptions, err := icaltime.ParseExceptionDates(oc.Props.Values(ical.PropExceptionDates))
+			if err != nil {
+				continue
 			}
-			for _, p := range c.Props.Values(ical.PropExceptionDates) {
-				t, err := p.DateTime(time.UTC)
-				if err != nil || seen[t.Unix()] {
+			seen := map[string]bool{}
+			for _, wall := range oldExceptions {
+				seen[wall.String()] = true
+			}
+			newExceptions, err := icaltime.ParseExceptionDates(c.Props.Values(ical.PropExceptionDates))
+			if err != nil {
+				continue
+			}
+			for _, wall := range newExceptions {
+				if seen[wall.String()] {
 					continue
 				}
-				declined = append(declined, declineInstance(c, t))
+				if component := declineInstance(c, wall, nw.evaluator); component != nil {
+					declined = append(declined, component)
+				}
 			}
 		}
 	}
@@ -835,9 +874,10 @@ func (s *Service) deliverLocal(to store.User, fromAddr, method string, itip *ica
 
 // putRaw stores data without validation, indexing it when it parses.
 func (s *Service) putRaw(c store.Collection, uri, uid, component string, data []byte) error {
-	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component}
+	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, TimeIndexVersion: index.CurrentIndexVersion}
 	if p, bad := index.Calendar(data, strings.Split(c.Components, ",")); bad == "" {
 		o.FirstOcc, o.LastOcc = p.First, p.Last
+		o.TimeIndexVersion = p.TimeIndexVersion
 	}
 	_, err := s.Store.PutObject(o, store.PutCond{AllowDupUID: true})
 	return err
@@ -845,7 +885,7 @@ func (s *Service) putRaw(c store.Collection, uri, uid, component string, data []
 
 // putScheduled stores a scheduling object changed by the server.
 func (s *Service) putScheduled(c store.Collection, uri, uid, component string, data []byte, keepTag bool) error {
-	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component}
+	o := store.Object{CollectionID: c.ID, URI: uri, UID: uid, ETag: index.ETag(data), Data: data, Component: component, TimeIndexVersion: index.CurrentIndexVersion}
 	if !keepTag {
 		tag, err := NewScheduleTag()
 		if err != nil {
@@ -855,6 +895,7 @@ func (s *Service) putScheduled(c store.Collection, uri, uid, component string, d
 	}
 	if p, bad := index.Calendar(data, strings.Split(c.Components, ",")); bad == "" {
 		o.FirstOcc, o.LastOcc = p.First, p.Last
+		o.TimeIndexVersion = p.TimeIndexVersion
 	}
 	_, err := s.Store.PutObject(o, store.PutCond{AllowDupUID: true, KeepScheduleTag: keepTag})
 	return err

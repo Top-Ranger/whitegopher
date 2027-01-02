@@ -80,6 +80,47 @@ func TestMetricsWriteNoDB(t *testing.T) {
 	}
 }
 
+func TestCalendarQueryMetrics(t *testing.T) {
+	m := New()
+	m.ObserveCalendarQuery(CalendarQueryStats{
+		Candidates:   3,
+		UnknownZones: 1,
+		Incomplete: map[string]int{
+			"unsupported":    2,
+			"limit-exceeded": 1,
+			"Custom/Secret":  50,
+		},
+		Duration: 15 * time.Millisecond,
+	})
+	m.ObserveCalendarQuery(CalendarQueryStats{Duration: time.Millisecond})
+	var b strings.Builder
+	m.Write(&b, nil, "test")
+	out := b.String()
+	for _, want := range []string{
+		`whitegopher_calendar_query_reports_total 2`,
+		`whitegopher_calendar_query_candidates_total 3`,
+		`whitegopher_calendar_query_unknown_zone_evaluations_total 1`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="unsupported"} 2`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="limit-exceeded"} 1`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="invalid-value"} 0`,
+		`whitegopher_calendar_query_incomplete_evaluations_total{status="error"} 0`,
+		`whitegopher_calendar_query_evaluation_duration_seconds_bucket{le="+Inf"} 2`,
+		`whitegopher_calendar_query_evaluation_duration_seconds_count 2`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("metrics lack %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Custom/Secret") {
+		t.Fatalf("untrusted metric label leaked:\n%s", out)
+	}
+}
+
+func TestCalendarQueryMetricsNilSafe(t *testing.T) {
+	var m *Metrics
+	m.ObserveCalendarQuery(CalendarQueryStats{Candidates: 1})
+}
+
 func TestHandlerServesMetrics(t *testing.T) {
 	m := New()
 	h := m.Handler(nil, "test-version")

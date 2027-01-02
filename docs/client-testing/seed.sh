@@ -67,7 +67,7 @@ put() { # put COLLECTION_URL FILE CONTENT_TYPE
 }
 
 echo "Events"
-for f in allday weekly-berlin newyork floating rich; do
+for f in allday weekly-berlin windows-exchange newyork floating rich; do
   check "$f.ics" "$(put "$cal/ct-events/" "$here/fixtures/$f.ics" 'text/calendar; charset=utf-8')" 201 204
 done
 echo "Tasks"

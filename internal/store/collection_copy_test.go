@@ -1,10 +1,12 @@
 package store_test
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 	"github.com/Top-Ranger/whitegopher/internal/storetest"
 )
@@ -177,6 +179,52 @@ func TestCollectionCopyMovePreservesAndIsolates(t *testing.T) {
 	}
 	if uris, err := st.ChangedURIs(moved.ID, seq, seq); err != nil || len(uris) != 0 {
 		t.Fatalf("current MOVE token reports %v, %v", uris, err)
+	}
+}
+
+func TestCollectionCopyDoesNotRelabelOldBounds(t *testing.T) {
+	st := storetest.New(t)
+	ownerID, err := st.CreateUser(store.User{Username: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := store.Collection{OwnerID: ownerID, Kind: store.KindCalendar, Slug: "source"}
+	source.ID, err = st.CreateCollection(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := store.Object{CollectionID: source.ID, URI: "old.ics", UID: "old", ETag: "old", Data: []byte("old"), Component: "VEVENT"}
+	if _, err := st.PutObject(old, store.PutCond{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`UPDATE objects SET time_index_version = 1, first_occ = 100, last_occ = 200 WHERE collection_id = ? AND uri = ?`, source.ID, old.URI); err != nil {
+		t.Fatal(err)
+	}
+	current := store.Object{
+		CollectionID: source.ID, URI: "current.ics", UID: "current", ETag: "current", Data: []byte("current"), Component: "VEVENT",
+		FirstOcc: sql.NullInt64{Int64: 300, Valid: true}, LastOcc: sql.NullInt64{Int64: 400, Valid: true}, TimeIndexVersion: icaltime.CurrentIndexVersion,
+	}
+	if _, err := st.PutObject(current, store.PutCond{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CopyMoveCollection(source, store.CollectionCopyMoveOptions{DestinationSlug: "copy"}); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := st.GetCollection(ownerID, store.KindCalendar, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedOld, err := st.GetObject(copied.ID, old.URI)
+	if err != nil || copiedOld.TimeIndexVersion != icaltime.CurrentIndexVersion || copiedOld.FirstOcc.Valid || copiedOld.LastOcc.Valid {
+		t.Fatalf("copied old object = %+v, err = %v", copiedOld, err)
+	}
+	copiedCurrent, err := st.GetObject(copied.ID, current.URI)
+	if err != nil || copiedCurrent.TimeIndexVersion != icaltime.CurrentIndexVersion || copiedCurrent.FirstOcc != current.FirstOcc || copiedCurrent.LastOcc != current.LastOcc {
+		t.Fatalf("copied current object = %+v, err = %v", copiedCurrent, err)
+	}
+	sourceOld, err := st.GetObject(source.ID, old.URI)
+	if err != nil || sourceOld.TimeIndexVersion != 1 || sourceOld.FirstOcc.Int64 != 100 || sourceOld.LastOcc.Int64 != 200 {
+		t.Fatalf("COPY changed source old object = %+v, err = %v", sourceOld, err)
 	}
 }
 

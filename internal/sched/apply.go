@@ -8,6 +8,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
@@ -403,10 +404,10 @@ func (s *Service) applyCancel(to store.User, itip *ical.Calendar) error {
 			ridProp := cc.Props.Get(ical.PropRecurrenceID)
 			for _, c := range mine {
 				if ridKey(c) == "" {
-					ex := newProp(ical.PropExceptionDates, rid)
-					for k, v := range ridProp.Params {
-						ex.Params[k] = append([]string(nil), v...)
-					}
+					ex := *ridProp
+					ex.Name = ical.PropExceptionDates
+					ex.Params = cloneParams(ridProp.Params)
+					ex.Params.Del("RANGE")
 					c.Props.Add(&ex)
 				}
 			}
@@ -430,13 +431,14 @@ func (s *Service) applyReply(organizer store.User, itip *ical.Calendar) error {
 	if err != nil {
 		return nil
 	}
+	evaluator, _ := icaltime.NewEvaluator(cal, nil)
 	mine := schedulable(cal)
 	changed := false
 	for _, rc := range comps {
 		if sequenceOf(rc) < maxSequence(mine) {
 			continue // stale reply
 		}
-		if o := newOverride(mine, rc); o != nil {
+		if o := newOverrideWithEvaluator(mine, rc, evaluator); o != nil {
 			cal.Children = append(cal.Children, o)
 			mine = append(mine, o)
 		}
@@ -475,6 +477,13 @@ func (s *Service) applyReply(organizer store.User, itip *ical.Calendar) error {
 // override for that instance yet and the replier is one of its attendees.
 // Without it an answer to a single instance would be lost.
 func newOverride(mine []*ical.Component, rc *ical.Component) *ical.Component {
+	cal := ical.NewCalendar()
+	cal.Children = mine
+	evaluator, _ := icaltime.NewEvaluator(cal, nil)
+	return newOverrideWithEvaluator(mine, rc, evaluator)
+}
+
+func newOverrideWithEvaluator(mine []*ical.Component, rc *ical.Component, evaluator *icaltime.Evaluator) *ical.Component {
 	rid := ridKey(rc)
 	if rid == "" {
 		return nil
@@ -488,7 +497,7 @@ func newOverride(mine []*ical.Component, rc *ical.Component) *ical.Component {
 			master = c
 		}
 	}
-	if master == nil || (master.Props.Get(ical.PropRecurrenceRule) == nil && master.Props.Get(ical.PropRecurrenceDates) == nil) {
+	if master == nil || master.Props.Get(ical.PropRecurrenceRule) == nil && master.Props.Get(ical.PropRecurrenceDates) == nil {
 		return nil
 	}
 	known := false
@@ -502,7 +511,8 @@ func newOverride(mine []*ical.Component, rc *ical.Component) *ical.Component {
 	}
 
 	o := cloneComp(master)
-	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates} {
+	for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, "EXRULE", ical.PropExceptionDates,
+		ical.PropDateTimeEnd, ical.PropDue, ical.PropDuration} {
 		o.Props.Del(name)
 	}
 	ridProp := *rc.Props.Get(ical.PropRecurrenceID)
@@ -517,16 +527,51 @@ func newOverride(mine []*ical.Component, rc *ical.Component) *ical.Component {
 	dtstart := newProp(ical.PropDateTimeStart, start.Value)
 	dtstart.Params = cloneParams(start.Params)
 	dtstart.Params.Del("RANGE")
-	// The instance's length: the reply's own end if it has one, else the master's.
-	if end := rc.Props.Get(ical.PropDateTimeEnd); end != nil && rc.Props.Get(ical.PropDateTimeStart) != nil {
-		o.Props.Del(ical.PropDuration)
-		e := newProp(ical.PropDateTimeEnd, end.Value)
-		e.Params = cloneParams(end.Params)
-		setProp(o, e)
-	} else if d, ok := componentLength(master); ok {
-		o.Props.Del(ical.PropDateTimeEnd)
-		o.Props.Del(ical.PropDue)
-		setProp(o, newProp(ical.PropDuration, formatDuration(d)))
+	copyProperty := func(prop *ical.Prop, name string) {
+		clone := newProp(name, prop.Value)
+		clone.Params = cloneParams(prop.Params)
+		clone.Params.Del("RANGE")
+		setProp(o, clone)
+	}
+	inheritEnd := func() {
+		if duration := master.Props.Get(ical.PropDuration); duration != nil {
+			copyProperty(duration, ical.PropDuration)
+			return
+		}
+		end := master.Props.Get(ical.PropDateTimeEnd)
+		if end == nil {
+			end = master.Props.Get(ical.PropDue)
+		}
+		if end == nil || evaluator == nil {
+			return
+		}
+		startWall, err := icaltime.ParseWallTime(start)
+		if err != nil {
+			return
+		}
+		instance, err := evaluator.InstanceForStart(master, startWall)
+		if err != nil {
+			return
+		}
+		duration := instance.End.Sub(instance.Start)
+		if instance.StartWall.Form == icaltime.FormDate {
+			duration = instance.EndWall.Naive().Sub(instance.StartWall.Naive())
+		}
+		setProp(o, newProp(ical.PropDuration, formatDuration(duration)))
+	}
+	if rc.Props.Get(ical.PropDateTimeStart) != nil {
+		switch {
+		case rc.Props.Get(ical.PropDateTimeEnd) != nil:
+			copyProperty(rc.Props.Get(ical.PropDateTimeEnd), ical.PropDateTimeEnd)
+		case rc.Props.Get(ical.PropDue) != nil:
+			copyProperty(rc.Props.Get(ical.PropDue), ical.PropDue)
+		case rc.Props.Get(ical.PropDuration) != nil:
+			copyProperty(rc.Props.Get(ical.PropDuration), ical.PropDuration)
+		default:
+			inheritEnd()
+		}
+	} else {
+		inheritEnd()
 	}
 	setProp(o, dtstart)
 	return o
@@ -538,29 +583,6 @@ func cloneParams(in ical.Params) ical.Params {
 		out[k] = append([]string(nil), v...)
 	}
 	return out
-}
-
-// componentLength returns the length of c from DURATION, or DTEND/DUE minus DTSTART.
-func componentLength(c *ical.Component) (time.Duration, bool) {
-	if p := c.Props.Get(ical.PropDuration); p != nil {
-		if d, err := p.Duration(); err == nil {
-			return d, true
-		}
-	}
-	start := c.Props.Get(ical.PropDateTimeStart)
-	end := c.Props.Get(ical.PropDateTimeEnd)
-	if end == nil {
-		end = c.Props.Get(ical.PropDue)
-	}
-	if start == nil || end == nil {
-		return 0, false
-	}
-	s, err1 := start.DateTime(time.UTC)
-	e, err2 := end.DateTime(time.UTC)
-	if err1 != nil || err2 != nil || e.Before(s) {
-		return 0, false
-	}
-	return e.Sub(s), true
 }
 
 // formatDuration renders d as an RFC 5545 DURATION such as "PT1H30M".

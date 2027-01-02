@@ -3,6 +3,7 @@ package index
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCalendarValidationEncoding(t *testing.T) {
@@ -328,6 +329,85 @@ func TestCardGroupSyntax(t *testing.T) {
 	bad := strings.Replace(card, "X-ABC.TEL", "X-ABC.", 1)
 	if _, bad := Card([]byte(bad)); bad != "<A:valid-address-data/>" {
 		t.Fatalf("bad group: got %q", bad)
+	}
+}
+
+func TestCalendarRecurrenceIDWithoutRule(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		master string
+		rid    string
+		want   string
+	}{
+		{"single matching", string(ev("")), "20260301T100000Z", ""},
+		{"single different accepted", string(ev("")), "20260302T100000Z", ""},
+		{"rdate matching", string(ev("RDATE:20260302T100000Z\r\n")), "20260302T100000Z", ""},
+		{"rdate different", string(ev("RDATE:20260302T100000Z\r\n")), "20260303T100000Z", "<C:valid-calendar-data/>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := strings.Replace(test.master, "END:VCALENDAR",
+				"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:"+test.rid+"\r\nDTSTART:20260305T150000Z\r\nDTEND:20260305T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
+			if _, bad := Calendar([]byte(body), []string{"VEVENT"}); bad != test.want {
+				t.Fatalf("Calendar() error = %q, want %q", bad, test.want)
+			}
+		})
+	}
+}
+
+func TestCalendarSchedulingOverrideWithoutRecurrenceRule(t *testing.T) {
+	body := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldavtest//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:strict-source\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260202T090000Z\r\nDTEND:20260202T100000Z\r\n" +
+		"ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test\r\nATTENDEE;SCHEDULE-AGENT=SERVER:mailto:alice@example.test\r\nSUMMARY:Master\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:strict-source\r\nRECURRENCE-ID:20260203T090000Z\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260203T090000Z\r\nDTEND:20260203T100000Z\r\n" +
+		"ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test\r\nATTENDEE;SCHEDULE-AGENT=SERVER:mailto:alice@example.test\r\nSUMMARY:Override\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	for _, test := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"consistent source accepted", body, ""},
+		{"different organizer", strings.Replace(body, "ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test", "ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:other@example.test", 1), "<C:same-organizer-in-all-components/>"},
+		{"inconsistent organizer agent", strings.Replace(body, "ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test", "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:bob@example.test", 1), "<C:valid-calendar-data/>"},
+		{"inconsistent attendee agent", strings.Replace(body, "ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:alice@example.test", "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:alice@example.test", 1), "<C:valid-calendar-data/>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, bad := Calendar([]byte(test.body), []string{"VEVENT"}); bad != test.want {
+				t.Fatalf("Calendar() error = %q, want %q", bad, test.want)
+			}
+		})
+	}
+}
+
+func TestCalendarRecurrenceIDWithIANAZone(t *testing.T) {
+	master := string(zonedEvent("America/New_York", "20260307T090000", "20260307T100000", "RRULE:FREQ=DAILY;COUNT=3\r\n"))
+	body := strings.Replace(master, "END:VCALENDAR",
+		"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID;TZID=America/New_York:20260309T090000\r\nDTSTART;TZID=America/New_York:20260309T090000\r\nDTEND;TZID=America/New_York:20260309T100000\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
+	if _, bad := Calendar([]byte(body), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("valid IANA-zone override rejected: %s", bad)
+	}
+	invalid := strings.Replace(body, "RECURRENCE-ID;TZID=America/New_York:20260309T090000", "RECURRENCE-ID;TZID=America/New_York:20260309T100000", 1)
+	if _, bad := Calendar([]byte(invalid), []string{"VEVENT"}); bad != "<C:valid-calendar-data/>" {
+		t.Fatalf("out-of-set IANA-zone override: got %q", bad)
+	}
+}
+
+func TestCalendarRecurrenceIDUnknownZoneFailsOpen(t *testing.T) {
+	master := string(zonedEvent("Custom/Unknown", "20260301T100000", "20260301T110000", "RRULE:FREQ=DAILY;COUNT=2\r\n"))
+	body := strings.Replace(master, "END:VCALENDAR",
+		"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID;TZID=Custom/Unknown:20260305T100000\r\nDTSTART;TZID=Custom/Unknown:20260305T100000\r\nDTEND;TZID=Custom/Unknown:20260305T110000\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
+	p, bad := Calendar([]byte(body), []string{"VEVENT"})
+	if bad != "" {
+		t.Fatalf("unknown-zone override rejected: %s", bad)
+	}
+	requireBounds(t, p, time.Time{}, time.Time{})
+}
+
+func TestCalendarRecurrenceIDUnsupportedEvaluationFailsOpen(t *testing.T) {
+	master := string(ev("RDATE;VALUE=PERIOD:20260302T100000Z/20260302T110000Z\r\n"))
+	body := strings.Replace(master, "END:VCALENDAR",
+		"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:20260305T100000Z\r\nDTSTART:20260305T100000Z\r\nDTEND:20260305T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
+	if _, bad := Calendar([]byte(body), []string{"VEVENT"}); bad != "" {
+		t.Fatalf("unsupported-evaluation override rejected: %s", bad)
 	}
 }
 
