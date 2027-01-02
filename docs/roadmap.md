@@ -26,27 +26,27 @@ in [timezone-results.md](client-testing/timezone-results.md).
 
 ## Phase 3: embedded zones first, full matrix after that maybe
 
-**Roadmap scope selected; WP10.3 and WP10.4 are implemented.** The real-client
-gate above remains first, and its findings can reorder this plan.
+**Roadmap scope selected; WP10.3, WP10.4, and WP10.5 are implemented.** The
+real-client gate above remains first, and its findings can reorder this plan.
 
 ### Next WP10 slice
 
-**WP10.5–WP10.6 plus targeted verification** is the selected next slice.
-WP10.3 (zone API and observance parser) and WP10.4 (lazy transition engine)
-are implemented: the `Zone` interface, observance parser, onset generation,
-fixed/IANA/embedded adapters, embedded-definition precedence, `zone-coverage`
-status, occurrence-index version 3, and the lazy prefix-deterministic onset
-cache with sticky exhaustion and per-zone/per-evaluator work caps are current
-behavior. All seven recommendation tests in `zone_recommendations_test.go`
-pass.
+**WP10.6 plus targeted verification** is the selected next slice. WP10.3 (zone
+API and observance parser), WP10.4 (lazy transition engine), and WP10.5
+(consumer/index integration) are implemented: the `Zone` interface, observance
+parser, onset generation, fixed/IANA/embedded adapters, embedded-definition
+precedence, `zone-coverage` status, occurrence-index version 3 with MariaDB
+backfill evidence, and the lazy prefix-deterministic onset cache with sticky
+exhaustion and per-zone/per-evaluator work caps are current behavior. All
+seven recommendation tests in `zone_recommendations_test.go` pass.
 
 - **WP10.3:** zone API and observance parser. **Done.**
 - **WP10.4:** lazy historical/open-ended transition engine, folds/gaps,
   coverage results, deterministic bounded caches, and adversarial caps.
   **Done.**
 - **WP10.5:** query, index/backfill, existing expansion, free/busy, scheduling,
-  and sharing integration; occurrence-index version 3 (version bump done in
-  WP10.3; MariaDB backfill evidence remains).
+  and sharing integration; occurrence-index version 3 with MariaDB backfill,
+  version-mismatch candidacy, and concurrent-writer evidence. **Done.**
 - **WP10.6:** no-network `TZURL`, territory-divergent Exchange fixtures,
   metrics, and documentation (the `zone-coverage` metrics label was added in
   WP10.4).

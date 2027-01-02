@@ -244,3 +244,136 @@ func TestExpandRetainsZoneForUnexpandedComponent(t *testing.T) {
 		t.Fatalf("recurring component was not expanded to UTC:\n%s", out)
 	}
 }
+
+// calDataTestDSTZone returns the lines of an embedded US-style DST zone.
+func calDataTestDSTZone(tzid string) []string {
+	return []string{
+		"BEGIN:VTIMEZONE",
+		"TZID:" + tzid,
+		"BEGIN:DAYLIGHT",
+		"DTSTART:20000312T020000",
+		"TZOFFSETFROM:-0500",
+		"TZOFFSETTO:-0400",
+		"RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+		"END:DAYLIGHT",
+		"BEGIN:STANDARD",
+		"DTSTART:20001105T020000",
+		"TZOFFSETFROM:-0400",
+		"TZOFFSETTO:-0500",
+		"RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+		"END:STANDARD",
+		"END:VTIMEZONE",
+	}
+}
+
+// TestExpandEmbeddedZone proves that expansion evaluates an embedded custom
+// zone's observances and converts the resulting local times to UTC across a
+// DST transition.
+func TestExpandEmbeddedZone(t *testing.T) {
+	lines := append(calDataTestDSTZone("Custom/DST"),
+		"BEGIN:VEVENT",
+		"UID:embedded",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/DST:20260307T090000",
+		"DTEND;TZID=Custom/DST:20260307T100000",
+		"RRULE:FREQ=DAILY;COUNT=3",
+		"END:VEVENT",
+	)
+	data := testCalendar(t, lines...)
+	spec := &calDataSpec{expand: testSpanPointer(testSpan("20260307T000000Z", "20260310T000000Z"))}
+	out := renderTestData(t, data, spec, nil)
+	// 03-07 is standard (-0500); 03-08 and 03-09 are daylight (-0400).
+	for _, want := range []string{
+		"DTSTART:20260307T140000Z",
+		"DTEND:20260307T150000Z",
+		"DTSTART:20260308T130000Z",
+		"DTEND:20260308T140000Z",
+		"DTSTART:20260309T130000Z",
+		"DTEND:20260309T140000Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"TZID", "VTIMEZONE", "RRULE"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("unexpected %q in\n%s", unwanted, out)
+		}
+	}
+	if strings.Count(out, "BEGIN:VEVENT") != 3 {
+		t.Fatalf("component count in\n%s", out)
+	}
+}
+
+// TestExpandEmbeddedZoneCoverageReturnsOriginal proves that an embedded zone
+// outside its covered interval makes expansion incomplete, returning the
+// original object bytes rather than synthesized partial output.
+func TestExpandEmbeddedZoneCoverageReturnsOriginal(t *testing.T) {
+	data := testCalendar(t,
+		"BEGIN:VTIMEZONE",
+		"TZID:Custom/Late",
+		"BEGIN:STANDARD",
+		"DTSTART:20300101T000000",
+		"TZOFFSETFROM:+0900",
+		"TZOFFSETTO:+1000",
+		"END:STANDARD",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"UID:coverage",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/Late:20260101T120000",
+		"DTEND;TZID=Custom/Late:20260101T130000",
+		"RRULE:FREQ=DAILY;COUNT=2",
+		"DESCRIPTION:keep me",
+		"END:VEVENT",
+	)
+	spec := &calDataSpec{expand: testSpanPointer(testSpan("20260101T000000Z", "20260103T000000Z"))}
+	if out := spec.render(data, nil); !bytes.Equal(out, data) {
+		t.Fatalf("zone-coverage expansion changed original data:\n%s", out)
+	}
+}
+
+// TestLimitRecurrencesEmbeddedZone proves that recurrence limiting evaluates
+// an embedded custom zone when deciding whether an override's current or
+// original scheduled time overlaps the window. The master is always preserved
+// in its original form; only overrides are filtered.
+func TestLimitRecurrencesEmbeddedZone(t *testing.T) {
+	lines := append(calDataTestDSTZone("Custom/DST"),
+		"BEGIN:VEVENT",
+		"UID:embedded",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/DST:20260307T090000",
+		"DTEND;TZID=Custom/DST:20260307T100000",
+		"RRULE:FREQ=DAILY;COUNT=3",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:embedded",
+		"DTSTAMP:20260101T000000Z",
+		"RECURRENCE-ID;TZID=Custom/DST:20260308T090000",
+		"DTSTART;TZID=Custom/DST:20260310T150000",
+		"DTEND;TZID=Custom/DST:20260310T160000",
+		"END:VEVENT",
+	)
+	data := testCalendar(t, lines...)
+	// The override's original time is 03-08 09:00 local (daylight -0400) =
+	// 13:00 UTC; its moved current time is 03-10 15:00 local = 19:00 UTC.
+	for _, test := range []struct {
+		name         string
+		span         timeSpan
+		wantOverride bool
+	}{
+		{"original", testSpan("20260308T130000Z", "20260308T140000Z"), true},
+		{"current", testSpan("20260310T190000Z", "20260310T200000Z"), true},
+		{"ordinary", testSpan("20260309T130000Z", "20260309T140000Z"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out := renderTestData(t, data, &calDataSpec{limit: testSpanPointer(test.span)}, nil)
+			if got := strings.Contains(out, "RECURRENCE-ID"); got != test.wantOverride {
+				t.Fatalf("override presence = %t, expected %t:\n%s", got, test.wantOverride, out)
+			}
+			if !strings.Contains(out, "RRULE:FREQ=DAILY;COUNT=3") || !strings.Contains(out, "TZID=Custom/DST") {
+				t.Fatalf("limiting did not preserve the original embedded-zone master:\n%s", out)
+			}
+		})
+	}
+}

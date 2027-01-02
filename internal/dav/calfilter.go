@@ -234,7 +234,7 @@ func (s *filterStats) observe(err error) {
 	switch status {
 	case icaltime.StatusResolved:
 		return
-	case icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusInvalidValue:
+	case icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusInvalidValue, icaltime.StatusZoneCoverage:
 	default:
 		status = icaltime.StatusError
 	}
@@ -352,7 +352,7 @@ func matchPropObserved(c *ical.Component, pf propFilter, evaluator *icaltime.Eva
 
 func timeEvaluationFailsOpen(err error) bool {
 	switch icaltime.StatusOf(err) {
-	case icaltime.StatusUnknownZone, icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusError:
+	case icaltime.StatusUnknownZone, icaltime.StatusUnsupported, icaltime.StatusLimitExceeded, icaltime.StatusZoneCoverage, icaltime.StatusError:
 		return true
 	default:
 		return false

@@ -114,6 +114,71 @@ func TestBusyCalendarIncompleteIsConservative(t *testing.T) {
 	}
 }
 
+// TestBusyCalendarEmbeddedZone proves that free/busy evaluates an embedded
+// custom zone's observances across a DST transition, computing busy periods
+// from the embedded rules rather than treating the TZID as unknown.
+func TestBusyCalendarEmbeddedZone(t *testing.T) {
+	cal := mustCal(t,
+		"BEGIN:VTIMEZONE",
+		"TZID:Custom/DST",
+		"BEGIN:DAYLIGHT",
+		"DTSTART:20000312T020000",
+		"TZOFFSETFROM:-0500",
+		"TZOFFSETTO:-0400",
+		"RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+		"END:DAYLIGHT",
+		"BEGIN:STANDARD",
+		"DTSTART:20001105T020000",
+		"TZOFFSETFROM:-0400",
+		"TZOFFSETTO:-0500",
+		"RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+		"END:STANDARD",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"UID:embedded",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/DST:20260307T090000",
+		"DTEND;TZID=Custom/DST:20260307T100000",
+		"RRULE:FREQ=DAILY;COUNT=3",
+		"END:VEVENT",
+	)
+	// 2026-03-07 is standard (-0500); 03-08 and 03-09 are daylight (-0400)
+	// after the 03-08 spring transition.
+	got := busyCalendar(cal, freeBusyTestTime("20260307T000000Z"), freeBusyTestTime("20260310T000000Z"), never, nil)
+	requireBusyPeriods(t, got, []Period{
+		{Start: freeBusyTestTime("20260307T140000Z"), End: freeBusyTestTime("20260307T150000Z")},
+		{Start: freeBusyTestTime("20260308T130000Z"), End: freeBusyTestTime("20260308T140000Z")},
+		{Start: freeBusyTestTime("20260309T130000Z"), End: freeBusyTestTime("20260309T140000Z")},
+	})
+}
+
+// TestBusyCalendarEmbeddedZoneCoverageConservative proves that an embedded
+// zone whose covered interval does not include the event marks the request
+// window busy (conservative fail-open), matching the other incomplete
+// evaluations.
+func TestBusyCalendarEmbeddedZoneCoverageConservative(t *testing.T) {
+	start := freeBusyTestTime("20260101T000000Z")
+	end := freeBusyTestTime("20260102T000000Z")
+	cal := mustCal(t,
+		"BEGIN:VTIMEZONE",
+		"TZID:Custom/Late",
+		"BEGIN:STANDARD",
+		"DTSTART:20300101T000000",
+		"TZOFFSETFROM:+0900",
+		"TZOFFSETTO:+1000",
+		"END:STANDARD",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"UID:coverage",
+		"DTSTAMP:20260101T000000Z",
+		"DTSTART;TZID=Custom/Late:20260101T120000",
+		"DTEND;TZID=Custom/Late:20260101T130000",
+		"END:VEVENT",
+	)
+	got := busyCalendar(cal, start, end, never, nil)
+	requireBusyPeriods(t, got, []Period{{Start: start, End: end}})
+}
+
 func TestBusyCalendarUsesOverrideTransparency(t *testing.T) {
 	cal := mustCal(t,
 		"BEGIN:VEVENT",
