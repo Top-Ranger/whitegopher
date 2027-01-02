@@ -1,13 +1,15 @@
 # Time handling architecture
 
-**Status: work packages 1–7 implemented; package 8 awaits real-client evidence.**
+**Status: work packages 1–7 and 9 implemented; package 8 awaits real-client evidence; package 10 remains.**
 Production `calendar-query` filtering uses the shared evaluator after sharing
 projection and the version-aware SQL prefilter. Old rows are backfilled in the
 background, and query/collection timezone fallbacks are parsed once per report
-and applied to each projected object. `19d.8` is enabled and passes in CI;
-`19d.26` remains excluded. Phase 1 is not client-verified or released while the
-real-client gates in [timezone-results.md](client-testing/timezone-results.md)
-remain open.
+and applied to each projected object. WP9 applies the same evaluator to
+expansion, recurrence/period limiting, free/busy and scheduling. `19d.8` is
+enabled and passes in CI; `19d.26` remains excluded after a full-matrix
+checkpoint reached the remaining VTODO boundary work in WP10. Phase 1 is not
+client-verified or released while the real-client gates in
+[timezone-results.md](client-testing/timezone-results.md) remain open.
 
 ## 1. Decision
 
@@ -22,14 +24,14 @@ Implement a shared time evaluator for this compatibility subset:
 - recurrence evaluation for the forms White Gopher already accepts, with an
   explicit unknown/unsupported result instead of silently wrong answers.
 
-The first implementation phase covers **`calendar-query` time-range filtering,
-the occurrence index, and validation needed to make those correct**. The
-evaluator is shared infrastructure for later expansion and free/busy work; it
-is not a second filtering-only timezone implementation.
+The first implementation phase covered **`calendar-query` time-range filtering,
+the occurrence index, and validation needed to make those correct**. WP9 extends
+the same evaluator to expansion, recurrence/period limiting, free/busy and
+scheduling; these are not separate timezone implementations.
 
 Arbitrary custom DST-bearing `VTIMEZONE` rules, territory-specific Exchange
-history, and the complete RFC 4791 time-range matrix are **not** in the first
-phase. In particular, `19d.26` remains a separate conformance project.
+history, and the complete RFC 4791 time-range matrix remain outside phases 1
+and 2. In particular, `19d.26` remains a separate WP10 conformance project.
 
 ### Why this approach
 
@@ -62,17 +64,18 @@ review and regression isolation unnecessarily difficult.
   default `*time.Location`.
 - The legacy `internal/index/index.go` occurrence bounds used `time.UTC` and
   received components after `VTIMEZONE` had been removed. WP4 replaces those
-  bounds with the shared evaluator and the full calendar context. The legacy
-  `Span` helper remains for expansion and free/busy paths until phase 2.
+  bounds with the shared evaluator and the full calendar context. WP9 removes
+  the now-unused legacy `Span` and `ParsePeriod` helpers after converting their
+  last callers.
 - `internal/dav/calfilter.go` repeated UTC parsing and recurrence evaluation.
   WP7 replaces those calls with the shared evaluator for component and
   property time-range matching.
 - `internal/dav/report.go` parses zero or one query `timezone` element and
   selects query-over-collection-over-UTC context once per report. WP7 constructs
   an evaluator for each projected object with that selected fallback.
-- `internal/dav/caldata.go:237` and `internal/sched/freebusy.go:31` have their
-  own UTC recurrence paths. Leaving them unchanged while advertising universal
-  timezone support would produce inconsistent client behavior.
+- `internal/dav/caldata.go` and `internal/sched/freebusy.go` formerly had their
+  own UTC recurrence paths. WP9 converts expansion, limiting and availability
+  to the same occurrence and duration semantics as filtering.
 - `internal/store/objects.go` uses persisted `first_occ`/`last_occ` values as a
   SQL prefilter. WP5 makes every mismatched version a candidate and backfills
   old rows; WP7 applies precise shared-evaluator filtering after that prefilter.
@@ -129,7 +132,7 @@ embedded definition remains exact because step 1 takes precedence.
 | Fixed-offset embedded zone | Exact | Unknown |
 | IANA | Exact relative to the vendored IANA ZIP version | Unknown |
 | Windows alias | CLDR default region plus vendored IANA rules; approximate for region/history | Unknown |
-| Arbitrary custom DST `VTIMEZONE` | Not implemented in phase 1 | Unknown |
+| Arbitrary custom DST `VTIMEZONE` | Not implemented; requires WP10 design | Unknown |
 
 The evaluator distinguishes at least **resolved**, **unknown zone**,
 **unsupported recurrence form**, and **limit exceeded**. Callers must not
@@ -144,6 +147,10 @@ collapse these into the current ambiguous `ok == false` behavior.
 - An unsupported recurrence or exceeded evaluation cap is incomplete: the
   object is unindexed or its affected bound is `NULL`, filtering fails open,
   and expansion returns the original data rather than synthesized instances.
+- Recurrence and period limiting retain data whose evaluation is incomplete.
+  A potentially busy object with incomplete availability evaluation marks the
+  requested window busy instead of falsely reporting free time; transparent,
+  cancelled and declined objects do not trigger that conservative period.
 - Invalid stored payload data continues through the existing validation
   preconditions.
 
@@ -195,6 +202,9 @@ func (e *Evaluator) Resolve(p *ical.Prop) (ResolvedValue, error)
 func (e *Evaluator) DateTime(p *ical.Prop) (time.Time, error)
 func (e *Evaluator) DateSpan(start, end *ical.Prop) (Span, error)
 func (e *Evaluator) Occurrences(c *ical.Component, w Window) Result
+func (e *Evaluator) Period(p *ical.Prop, value string) (Span, error)
+func (e *Evaluator) InstanceForStart(c *ical.Component, start WallTime) (Instance, error)
+func (e *Evaluator) OriginalOccurrence(c *ical.Component, id WallTime, w Window) Result
 ```
 
 `ResolvedValue` retains the original `WallTime` and its resolved instant.
@@ -214,6 +224,16 @@ for its own property filters and selects only instances whose `Source` is that
 component. Master evaluation suppresses moved and cancelled originals, while
 separate override evaluation supplies the moved instance without reintroducing
 the original-time false positive.
+
+WP9 adds wall-form start/end fields to `Instance` for output formatting.
+`Period` resolves FREEBUSY start/end and start/duration values with the same
+zone and nominal-duration rules. `OriginalOccurrence` resolves an original
+recurrence ID on demand for limiting, without adding recurrence-ID resolution
+to the normal occurrence builder or changing its work accounting.
+`InstanceForStart` supplies one resolved instance for scheduling inheritance
+and notification text. Expansion and iTIP use different formatters: expanded
+zone-referenced values become UTC, while scheduling preserves the original
+DATE, floating, UTC or TZID form.
 
 Parse a query or collection zone document once per report, not once per object.
 WP6 accepts zero or one direct `C:timezone` child of `calendar-query`. XML
@@ -562,27 +582,38 @@ their own bounds or must bypass the base-object prefilter.
 | `internal/store/` reindexer | Add bounded, idempotent, concurrency-safe reindexing and migration tests |
 | `internal/obs/` | WP8 adds fixed-cardinality unknown-zone, incomplete-evaluation, candidate-count, report-count, and duration metrics; raw TZIDs and unrecognized status labels are never exported |
 | `Makefile` | WP1 adds generation, generated-file freshness, and explicit IANA-update targets |
-| `.github/workflows/ci.yml` | WP1 adds the freshness check; WP8 enables `19d.8` with an explicit PASS requirement and adds static/host-independence and targeted race gates; `19d.26` remains excluded |
+| `.github/workflows/ci.yml` | WP1 adds the freshness check; WP8 enables `19d.8` with an explicit PASS requirement and adds static/host-independence and targeted race gates; WP9 adds scheduling/sharing race coverage; `19d.26` remains excluded |
 | `go.mod` / `go.sum` | No change expected; generators and the ZIP loader use the standard library and existing modules remain pinned |
 
-### Phase 2: consistent expansion and availability
+### Phase 2: consistent expansion and availability (implemented in WP9)
 
-These changes are required before claiming consistent timezone behavior beyond
-filtering:
-
-- `internal/dav/caldata.go` and `withData` call chain: pass query/collection
-  context into `expand`, `limit-recurrence-set`, and period limiting. Until an
-  object can be evaluated completely, return original unexpanded data.
-- `internal/sched/freebusy.go`: resolve floating/date values using each
-  object's own collection fallback, not the requester’s zone or UTC; preserve
-  per-user `TRANSP` variants.
+- `internal/dav/caldata.go` and the `withData` call chain construct one
+  evaluator per rendered object with query-over-collection fallback. Expansion
+  uses shared occurrences and returns the original bytes on every incomplete
+  evaluation. Recurrence limiting accepts original or current override overlap
+  and retains incomplete entries. FREEBUSY filtering and limiting share
+  `Evaluator.Period`.
+- Expanded DATE and floating values retain their forms; UTC and zone-referenced
+  values become UTC. Nominal floating/DATE `DURATION` properties are preserved,
+  while zone-referenced nominal durations use resolved ends so converting the
+  start to UTC cannot change their meaning. VTIMEZONE components remain when an
+  unexpanded component still references them.
+- `internal/sched/freebusy.go` evaluates occurrences per source component and
+  applies TRANSP, STATUS and ATTENDEE participation to that source. Every
+  collection supplies its own fallback. Incomplete potentially busy series
+  conservatively mark the request window busy.
+- `internal/sharing/data.go` owns calendar strip/merge transformation and the
+  scheduling-facing `CalendarForUser` projection. DAV retains raw per-user
+  variant bytes and ETags; scheduling consumes variants or the same
+  strip-private fallback without importing DAV or creating a package cycle.
 - `internal/sched/service.go`, `apply.go`, `notify.go`, `outbox.go`, and
-  `itip_validate.go`: audit every remaining `DateTime(time.UTC)` and
-  `RecurrenceSet(time.UTC)` call for scheduling, display emails, and validation.
-- `internal/dav/sharing_data.go`: retain the invariant that projection does not
-  invalidate occurrence bounds, or add variant-specific indexing.
-- Enable applicable `19d.26` profiles only as their component, recurrence, and
-  expansion behavior is implemented and tested.
+  `itip_validate.go` use wall-form recurrence identity, shared recurrence
+  validation, calendar-aware exact/nominal inheritance, zone-aware declines and
+  notification text, and calendar-date exclusive ends. Scheduling preserves
+  original iTIP value forms rather than applying expansion's UTC output rule.
+- `19d.26` remains excluded. A full-matrix checkpoint passed every other
+  profile but stopped at the WP10 `vtodo-start-duration/start-at-end` boundary;
+  later matrix cases require separate evidence rather than an assumed pass.
 
 ### Phase 3: arbitrary embedded zones
 
@@ -664,19 +695,31 @@ solution.
   idempotent reindexing, and proof that old rows cannot be filtered out by stale
   bounds.
 - Sharing projections use the projected data while retaining valid base bounds.
+- WP9 proves identical DST instants for expansion and availability, floating
+  query-over-collection fallback, DATE spans, original/current recurrence
+  limiting, FREEBUSY periods, and original-byte fallback for incomplete
+  expansion.
+- WP9 proves per-user free/busy variants over HTTP, conservative incomplete
+  availability, per-override TRANSP/STATUS behavior, wall-form recurrence
+  identity, zoned and DATE declines, exact versus nominal override inheritance,
+  all-day notification ends, fixed-zone iTIP validation, and outbox resolution.
 
 ### Conformance and client tests
 
 - `19d.8-floating-time-filter-timezone` is enabled and CI requires an explicit
   PASS line, so a skip cannot satisfy the gate. Keep
   `19d.26-time-range-component-matrix` excluded until its separate work is
-  complete.
+  complete. The WP9 checkpoint ran it explicitly: all other profiles retained
+  their previous results, but the matrix failed at
+  `vtodo-start-duration/start-at-end` (640 total, 289 pass, 1 fail, 348 skip,
+  error=2). This is recorded as WP10 evidence, not a WP9 or full-matrix pass.
 - `docs/client-testing/fixtures/` and `docs/client-testing.md` include floating
   agenda/day queries, all-day boundaries, Berlin/New York DST series, and an
   Outlook/Exchange-style Windows zone. Exact real-client and OS versions and
   results remain required in [timezone-results.md](client-testing/timezone-results.md).
-- Exercise free/busy in phase 2; a filtering-only pass must not be treated as
-  evidence that availability is correct.
+- WP9 exercises free/busy directly and over HTTP, including collection
+  fallback and per-user variants. Real-client availability evidence remains a
+  later client-testing task; a filtering-only pass is not availability evidence.
 
 ### Build, generated data, and licensing
 
@@ -695,7 +738,7 @@ solution.
 The roadmap divides the work into ten packages with scope, dependencies, and
 acceptance criteria: [phase 1](roadmap.md#phase-1-work-packages) and
 [later work](roadmap.md#later-work-packages). The critical dependency chain is
-below; steps 1–7 are complete:
+below; steps 1–7 and 9 are complete:
 
 1. Pin generated data and notices. **(Completed in work package 1.)**
 2. Add wall-time and zone primitives. **(Completed in work package 2.)**
@@ -706,12 +749,14 @@ below; steps 1–7 are complete:
 7. Connect the shared evaluator to `calendar-query` filtering. **(Completed in work package 7.)**
 8. Pass `19d.8`, client tests, and the phase-1 release gate.
    **`19d.8` and the automated gates pass; real-client evidence and release approval are pending.**
+9. Make expansion, free/busy and scheduling consistent. **(Completed in work package 9; no full-matrix or real-client claim.)**
+10. Evaluate arbitrary embedded zones and the full time-range matrix. **(Pending separate design and evidence.)**
 
 Query-timezone parsing depended only on step 2 and could proceed in parallel
 with steps 3–5. Index writes, backfill, prefiltering, and filtering are separate
 review units but one release train; intermediate packages must not be released
-as a partial feature. Expansion/free/busy and arbitrary embedded zones remain
-phase 2 and phase 3 respectively.
+as a partial feature. WP9 ran alongside the unfinished WP8 real-client gate;
+arbitrary embedded zones and the remaining matrix stay in WP10.
 
 ## 14. Risks and review triggers
 
@@ -727,7 +772,7 @@ phase 2 and phase 3 respectively.
   remain a documented conformance limitation. Metrics should drive coverage
   decisions using client fixtures, not raw production TZID collection.
 - **Scope creep:** arbitrary custom DST rules and the full `19d.26` matrix must
-  not be pulled into phase 1 without a new estimate and design review.
+  not be pulled into phases 1–2 without a new estimate and design review.
 
 ## 15. Summary
 
@@ -736,5 +781,6 @@ CLDR-generated Windows aliases, vendored IANA rules, exact fixed-offset zones,
 and query/collection fallback for floating/date values. It avoids a `go-ical`
 fork and new module dependencies, preserves static binaries, versions occurrence
 indexes for safe upgrades, and states honestly which custom zones remain
-unsupported. This provides substantial client benefit while keeping full
-`VTIMEZONE` engineering a separate, reviewable project.
+unsupported. Filtering, expansion, availability and scheduling now share those
+semantics, while full `VTIMEZONE` engineering and the remaining time-range
+matrix stay a separate, reviewable project.

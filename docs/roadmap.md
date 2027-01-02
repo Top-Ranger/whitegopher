@@ -151,16 +151,29 @@ passes.
 
 #### Later work packages
 
-**9. Make expansion, free/busy and scheduling consistent (phase 2)**
+**9. Make expansion, free/busy and scheduling consistent (completed)**
 
 - Scope: convert `expand`, `limit-recurrence-set`, free/busy and the remaining
   scheduling paths to the same evaluator; preserve per-user sharing variants.
   Enable applicable `19d.26` profiles only as their behavior lands.
-- Depends on: package 8.
+- Depends on: package 7 and the package-8 automated gates. Package 8's separate
+  real-client evidence remains open and is not a prerequisite for this work.
 - Done when: filtering, expansion and availability agree across DST and
   floating/date cases; incomplete expansion returns original data; and each
   newly enabled conformance profile has passing tests. This is not implicitly
   included in the phase-1 release.
+- Current status: expansion, recurrence/period limiting, collection and
+  direct-object free/busy, sharing projection, recurrence identity, override
+  inheritance, declines, notification text, outbox resolution and iTIP
+  recurrence validation use `internal/icaltime`. Database-free tests cover DST,
+  floating/DATE fallback, exact versus nominal durations, incomplete results,
+  and per-source availability behavior. The full MariaDB, static,
+  host-independence and race job passed in
+  [CI run 53221822855](https://github.com/Top-Ranger/whitegopher/actions/runs/53221822855).
+  A full-matrix checkpoint in the same run reached the remaining WP10
+  `vtodo-start-duration/start-at-end` boundary case and failed only
+  `19d.26` (640 total, 289 pass, 1 fail, 348 skip, error=2). That profile
+  remains excluded; no full-matrix or real-client pass is claimed.
 
 **10. Evaluate arbitrary embedded zones and the full time-range matrix (phase 3)**
 
@@ -171,6 +184,11 @@ passes.
 - Done when: a new design, compatibility matrix and estimate are approved
   before implementation. Do not pull this scope into phase 1 or claim full
   `VTIMEZONE` support from Windows aliases alone.
+- Current status: the WP9 full-matrix checkpoint stopped at
+  `vtodo-start-duration/start-at-end`, where the VTODO DURATION end boundary is
+  inclusive but the generic overlap path excludes it. Later component,
+  property, recurrence and expansion cases still need individual evidence;
+  the single failing profile does not prove or disprove those later cases.
 
 ## Not planned
 
