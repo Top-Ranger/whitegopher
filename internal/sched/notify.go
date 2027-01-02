@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
 
@@ -45,7 +45,8 @@ func (s *Service) notifyLocal(to store.User, fromAddr, method string, itip *ical
 		slog.Warn("notification mail not sent: sender over the hourly email limit", "from", fromAddr, "to", to.Email)
 		return
 	}
-	subject, body := notifyText(verb, comps[0], to.Email)
+	evaluator, _ := icaltime.NewEvaluator(itip, nil)
+	subject, body := notifyText(verb, comps[0], to.Email, evaluator)
 	// Sent in the background: a slow relay must not stall the organizer's request.
 	go func() {
 		if err := tm.SendText(to.Email, subject, body); err != nil {
@@ -54,7 +55,7 @@ func (s *Service) notifyLocal(to store.User, fromAddr, method string, itip *ical
 	}()
 }
 
-func notifyText(verb string, c *ical.Component, self string) (subject, body string) {
+func notifyText(verb string, c *ical.Component, self string, evaluators ...*icaltime.Evaluator) (subject, body string) {
 	title := getValue(c, ical.PropSummary)
 	if title == "" {
 		title = "(no title)"
@@ -67,7 +68,7 @@ func notifyText(verb string, c *ical.Component, self string) (subject, body stri
 		fmt.Fprintf(&b, "You have been invited to a new event.\n\n")
 	}
 	fmt.Fprintf(&b, "Title:     %s\n", title)
-	if when := whenText(c); when != "" {
+	if when := whenText(c, evaluators...); when != "" {
 		fmt.Fprintf(&b, "When:      %s\n", when)
 	}
 	if org := organizerText(c); org != "" {
@@ -100,33 +101,48 @@ func organizerText(c *ical.Component) string {
 }
 
 // whenText renders the start (and end) of c, in the zone the event names.
-func whenText(c *ical.Component) string {
+func whenText(c *ical.Component, evaluators ...*icaltime.Evaluator) string {
 	sp := c.Props.Get(ical.PropDateTimeStart)
 	if sp == nil {
 		return ""
 	}
-	start, err := sp.DateTime(time.UTC)
+	var evaluator *icaltime.Evaluator
+	if len(evaluators) != 0 {
+		evaluator = evaluators[0]
+	}
+	if evaluator == nil {
+		cal := ical.NewCalendar()
+		cal.Children = []*ical.Component{c}
+		evaluator, _ = icaltime.NewEvaluator(cal, nil)
+	}
+	if evaluator == nil {
+		return ""
+	}
+	startWall, err := icaltime.ParseWallTime(sp)
 	if err != nil {
 		return ""
 	}
-	const dayFmt = "Monday, 2 January 2006"
-	var end time.Time
-	hasEnd := false
-	if ep := c.Props.Get(ical.PropDateTimeEnd); ep != nil {
-		if e, err := ep.DateTime(time.UTC); err == nil {
-			end, hasEnd = e, true
-		}
+	instance, err := evaluator.InstanceForStart(c, startWall)
+	if err != nil {
+		return ""
 	}
-	if strings.EqualFold(sp.Params.Get(ical.ParamValue), "DATE") {
-		out := start.Format(dayFmt) + " (all day)"
-		// DTEND of a date event is exclusive.
-		if hasEnd && end.Sub(start) > 24*time.Hour {
-			out = start.Format(dayFmt) + " – " + end.AddDate(0, 0, -1).Format(dayFmt) + " (all day)"
+	start := instance.Start
+	end := instance.End
+	hasEnd := end.After(start) && (startWall.Form == icaltime.FormDate || c.Props.Get(ical.PropDateTimeEnd) != nil || c.Props.Get(ical.PropDue) != nil || c.Props.Get(ical.PropDuration) != nil)
+	const dayFmt = "Monday, 2 January 2006"
+	if startWall.Form == icaltime.FormDate {
+		startDate := startWall.Naive()
+		out := startDate.Format(dayFmt) + " (all day)"
+		if hasEnd {
+			lastDay := instance.EndWall.AddDate(0, 0, -1).Naive()
+			if lastDay.After(startDate) {
+				out = startDate.Format(dayFmt) + " – " + lastDay.Format(dayFmt) + " (all day)"
+			}
 		}
 		return out
 	}
 	out := start.Format(dayFmt + ", 15:04")
-	if hasEnd && end.After(start) {
+	if hasEnd {
 		end = end.In(start.Location())
 		if end.Format("2006-01-02") == start.Format("2006-01-02") {
 			out += "–" + end.Format("15:04")

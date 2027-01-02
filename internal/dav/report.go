@@ -225,6 +225,7 @@ func (s *Server) multiget(w http.ResponseWriter, r *http.Request, u store.User, 
 		}
 		return
 	}
+	pf.fallback = collectionFallback(c)
 	base := s.collHref(areaOf(c.Kind), u.Username, c.Slug)
 	var out []resource
 	for _, h := range req.Hrefs {
@@ -299,6 +300,7 @@ func (s *Server) syncCollection(w http.ResponseWriter, r *http.Request, u store.
 		}
 		return
 	}
+	pf.fallback = collectionFallback(c)
 	wantData := false
 	for _, n := range pf.props {
 		wantData = wantData || n == cal("calendar-data") || n == card("address-data")
@@ -466,6 +468,7 @@ func (s *Server) calendarQuery(w http.ResponseWriter, r *http.Request, u store.U
 		}
 		return
 	}
+	pf.fallback = req.fallback
 	top := req.Filter.Comps[0]
 	// SQL prefilter: valid only for a single, positive, direct child filter.
 	var component string
@@ -652,12 +655,7 @@ func (s *Server) freeBusyQuery(w http.ResponseWriter, r *http.Request, u store.U
 			s.fail(w, r, oerr)
 			return
 		}
-		o, oerr = s.objectForUser(u, c, o)
-		if oerr != nil {
-			s.fail(w, r, oerr)
-			return
-		}
-		busy, tent, err = s.sched().FreeBusyObject(u, o.Data, start, end)
+		busy, tent, err = s.sched().FreeBusyObject(u, c, o, start, end)
 	} else {
 		c.Transparent = false // asked for explicitly
 		busy, tent, err = s.sched().FreeBusy(u, []store.Collection{c}, start, end)

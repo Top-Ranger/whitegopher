@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 )
 
 const (
@@ -29,7 +31,8 @@ type propfind struct {
 	propName bool
 	props    []xml.Name
 	// calData narrows or expands calendar-data in REPORT responses.
-	calData *calDataSpec
+	calData  *calDataSpec
+	fallback *icaltime.Fallback
 	// addrData is the requested format of address-data in REPORT responses.
 	addrData *addrDataSpec
 	// addrSel narrows the vCard properties returned in address-data.

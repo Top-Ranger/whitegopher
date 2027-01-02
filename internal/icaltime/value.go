@@ -170,3 +170,34 @@ func (w WallTime) valid() bool {
 	return year == w.Year && month == w.Month && day == w.Day &&
 		hour == w.Hour && minute == w.Minute && second == w.Second
 }
+
+func FormatProperty(name string, wall WallTime, instant time.Time) *ical.Prop {
+	property := &ical.Prop{Name: name, Params: ical.Params{}}
+	switch wall.Form {
+	case FormDate:
+		property.Value = wall.Naive().Format(dateLayout)
+		property.Params.Set(ical.ParamValue, "DATE")
+	case FormFloating:
+		property.Value = wall.Naive().Format(dateTimeLayout)
+	default:
+		property.Value = instant.UTC().Format(utcLayout)
+	}
+	return property
+}
+
+func FormatWallProperty(name string, wall WallTime) *ical.Prop {
+	property := &ical.Prop{Name: name, Params: ical.Params{}}
+	switch wall.Form {
+	case FormDate:
+		property.Value = wall.Naive().Format(dateLayout)
+		property.Params.Set(ical.ParamValue, "DATE")
+	case FormFloating:
+		property.Value = wall.Naive().Format(dateTimeLayout)
+	case FormZoned:
+		property.Value = wall.Naive().Format(dateTimeLayout)
+		property.Params.Set(ical.ParamTimezoneID, wall.TZID)
+	default:
+		property.Value = wall.Naive().Format(utcLayout)
+	}
+	return property
+}

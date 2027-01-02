@@ -228,6 +228,10 @@ func newRecurrenceValidationMaster(cal *ical.Calendar, master *ical.Component) r
 	return recurrenceValidationMaster{evaluator: evaluator, component: &clone, err: err}
 }
 
+func ValidRecurrenceIDs(cal *ical.Calendar, main []*ical.Component) bool {
+	return validRecurrenceIDs(cal, main)
+}
+
 func validRecurrenceIDs(cal *ical.Calendar, main []*ical.Component) bool {
 	masters := make(map[*ical.Component]recurrenceValidationMaster)
 	for _, c := range main {

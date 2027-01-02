@@ -80,6 +80,10 @@ func (e *Evaluator) Resolve(prop *ical.Prop) (ResolvedValue, error) {
 	return e.resolveWall(wall, GapUsePreTransitionOffset)
 }
 
+func (e *Evaluator) ResolveWallTime(wall WallTime) (ResolvedValue, error) {
+	return e.resolveWall(wall, GapUsePreTransitionOffset)
+}
+
 func (e *Evaluator) DateTime(prop *ical.Prop) (time.Time, error) {
 	value, err := e.Resolve(prop)
 	if err != nil {

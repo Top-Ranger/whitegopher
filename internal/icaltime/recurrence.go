@@ -22,6 +22,8 @@ func (id RecurrenceID) String() string {
 type Instance struct {
 	Start        time.Time
 	End          time.Time
+	StartWall    WallTime
+	EndWall      WallTime
 	RecurrenceID RecurrenceID
 	Source       *ical.Component
 }
@@ -87,7 +89,14 @@ func (b *occurrenceBuilder) add(start ResolvedValue, id RecurrenceID, source *ic
 		return nil
 	}
 	if _, exists := b.instances[id]; !exists {
-		b.instances[id] = Instance{Start: start.Instant, End: end, RecurrenceID: id, Source: source}
+		b.instances[id] = Instance{
+			Start:        start.Instant,
+			End:          end,
+			StartWall:    wallFromTime(start.Instant, start.Wall.Form, start.Wall.TZID),
+			EndWall:      wallFromTime(end, start.Wall.Form, start.Wall.TZID),
+			RecurrenceID: id,
+			Source:       source,
+		}
 	}
 	return nil
 }
@@ -222,6 +231,82 @@ func (e *Evaluator) Occurrences(component *ical.Component, window Window) Result
 		}
 	}
 	if err := e.addOverrides(builder, startWall, masterTiming, overrides); err != nil {
+		return builder.result(err)
+	}
+	return builder.result(nil)
+}
+
+func (e *Evaluator) InstanceForStart(master *ical.Component, start WallTime) (Instance, error) {
+	if master == nil {
+		return Instance{}, invalidValuef("nil calendar component")
+	}
+	startProp, err := singleProperty(master, ical.PropDateTimeStart)
+	if err != nil {
+		return Instance{}, err
+	}
+	if startProp == nil {
+		return Instance{}, invalidValuef("component %s has no DTSTART", master.Name)
+	}
+	masterStart, err := ParseWallTime(startProp)
+	if err != nil {
+		return Instance{}, err
+	}
+	if start.Form != masterStart.Form || start.TZID != masterStart.TZID {
+		return Instance{}, invalidValuef("instance start form does not match DTSTART")
+	}
+	masterTiming, _, err := e.timingForComponent(master, masterStart)
+	if err != nil {
+		return Instance{}, err
+	}
+	resolved, err := e.resolveWall(start, GapUsePreTransitionOffset)
+	if err != nil {
+		return Instance{}, err
+	}
+	end, err := e.endForInstance(resolved, masterTiming)
+	if err != nil {
+		return Instance{}, err
+	}
+	return Instance{
+		Start:        resolved.Instant,
+		End:          end,
+		StartWall:    wallFromTime(resolved.Instant, start.Form, start.TZID),
+		EndWall:      wallFromTime(end, start.Form, start.TZID),
+		RecurrenceID: RecurrenceID{Wall: start},
+		Source:       master,
+	}, nil
+}
+
+func (e *Evaluator) OriginalOccurrence(master *ical.Component, recurrenceID WallTime, window Window) Result {
+	builder := newOccurrenceBuilder(e, window)
+	if err := window.validate(); err != nil {
+		return builder.result(err)
+	}
+	if master == nil || master.Props.Get(ical.PropRecurrenceID) != nil {
+		return builder.result(invalidValuef("original occurrence requires a recurrence master"))
+	}
+	startProp, err := singleProperty(master, ical.PropDateTimeStart)
+	if err != nil {
+		return builder.result(err)
+	}
+	if startProp == nil {
+		return builder.result(invalidValuef("recurrence master has no DTSTART"))
+	}
+	startWall, err := ParseWallTime(startProp)
+	if err != nil {
+		return builder.result(err)
+	}
+	if recurrenceID.Form != startWall.Form || recurrenceID.TZID != startWall.TZID {
+		return builder.result(invalidValuef("RECURRENCE-ID form does not match DTSTART"))
+	}
+	masterTiming, _, err := e.timingForComponent(master, startWall)
+	if err != nil {
+		return builder.result(err)
+	}
+	value, err := builder.resolve(recurrenceID, GapUsePreTransitionOffset)
+	if err != nil {
+		return builder.result(err)
+	}
+	if err := builder.add(value, RecurrenceID{Wall: recurrenceID}, master, masterTiming); err != nil {
 		return builder.result(err)
 	}
 	return builder.result(nil)

@@ -170,6 +170,10 @@ func parseDateList(properties []ical.Prop, rdate bool) ([]WallTime, error) {
 	return walls, nil
 }
 
+func ParseExceptionDates(properties []ical.Prop) ([]WallTime, error) {
+	return parseDateList(properties, false)
+}
+
 func validateRecurrenceRange(component *ical.Component) error {
 	for _, property := range component.Props.Values(ical.PropRecurrenceID) {
 		value := property.Params.Get(ical.ParamRange)

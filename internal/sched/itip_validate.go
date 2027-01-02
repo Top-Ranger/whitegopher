@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/emersion/go-ical"
+
+	"github.com/Top-Ranger/whitegopher/internal/index"
 )
 
 type itipRule struct {
@@ -212,7 +214,7 @@ func validITIPCalAddress(value string) bool {
 	return !strings.EqualFold(u.Scheme, "mailto") || strings.Contains(u.Opaque, "@") || strings.Contains(u.Path, "@")
 }
 
-func validITIPRecurrence(components []*ical.Component, component *ical.Component) bool {
+func validITIPRecurrence(cal *ical.Calendar, components []*ical.Component, component *ical.Component) bool {
 	rid := component.Props.Get(ical.PropRecurrenceID)
 	if rid == nil {
 		return true
@@ -241,22 +243,7 @@ func validITIPRecurrence(components []*ical.Component, component *ical.Component
 	if master == nil {
 		return true
 	}
-	clone := *master
-	clone.Props = make(ical.Props)
-	for name, props := range master.Props {
-		if name != ical.PropExceptionDates {
-			clone.Props[name] = props
-		}
-	}
-	set, err := clone.RecurrenceSet(time.UTC)
-	if err != nil || set == nil {
-		return err == nil
-	}
-	instance, err := rid.DateTime(time.UTC)
-	if err != nil {
-		return itipTimeForm(rid) == "TZID"
-	}
-	return set.Before(instance, true).Equal(instance)
+	return index.ValidRecurrenceIDs(cal, components)
 }
 
 func validITIPValues(cal *ical.Calendar, table itipTable) bool {
@@ -325,7 +312,7 @@ func validITIPValues(cal *ical.Calendar, table itipTable) bool {
 				return false
 			}
 		}
-		if !validITIPRecurrence(components, component) {
+		if !validITIPRecurrence(cal, components, component) {
 			return false
 		}
 	}

@@ -10,7 +10,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Top-Ranger/whitegopher/internal/index"
+	"github.com/Top-Ranger/whitegopher/internal/icaltime"
 	"github.com/Top-Ranger/whitegopher/internal/sharing"
 	"github.com/Top-Ranger/whitegopher/internal/store"
 )
@@ -422,27 +422,19 @@ func applyProp(c *store.Collection, it propItem, remove bool) (known, ok bool) {
 }
 
 func parseTimezone(data string) (*ical.Component, bool) {
-	parsed, err := index.Parse([]byte(strings.TrimSpace(data)))
-	if err != nil {
-		return nil, false
+	zone, err := icaltime.ParseTimezone([]byte(data))
+	return zone, err == nil
+}
+
+func collectionFallback(c store.Collection) *icaltime.Fallback {
+	if c.Timezone == "" {
+		return nil
 	}
-	if v, _ := parsed.Props.Text(ical.PropVersion); v != "2.0" {
-		return nil, false
+	zone, ok := parseTimezone(c.Timezone)
+	if !ok {
+		return nil
 	}
-	var zone *ical.Component
-	for _, child := range parsed.Children {
-		if child.Name != ical.CompTimezone || zone != nil {
-			return nil, false
-		}
-		zone = child
-	}
-	if zone == nil || len(zone.Props.Values(ical.PropTimezoneID)) != 1 {
-		return nil, false
-	}
-	if v, _ := zone.Props.Text(ical.PropTimezoneID); strings.TrimSpace(v) == "" {
-		return nil, false
-	}
-	return zone, true
+	return &icaltime.Fallback{Zone: zone, Source: icaltime.ZoneSourceCollection}
 }
 
 // validTimezone reports whether data is a valid CALDAV:calendar-timezone
@@ -482,7 +474,7 @@ func withData(r resource, c store.Collection, o store.Object, pf propfind) resou
 		return r
 	}
 	if c.Kind == store.KindCalendar {
-		r.props[cal("calendar-data")] = esc(string(xmlSafeCalendarData(pf.calData.render(o.Data))))
+		r.props[cal("calendar-data")] = esc(string(xmlSafeCalendarData(pf.calData.render(o.Data, pf.fallback))))
 	} else {
 		// RFC 6352 5.1: when the requested address-data version differs
 		// from the stored one the server cannot convert, so the response

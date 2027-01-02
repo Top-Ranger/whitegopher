@@ -9,7 +9,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/Top-Ranger/whitegopher/internal/icaltime"
-	"github.com/Top-Ranger/whitegopher/internal/index"
 )
 
 // validate checks the filter tree: time-ranges must be UTC date-times
@@ -377,9 +376,20 @@ func overlapsObserved(c *ical.Component, rs, re time.Time, evaluator *icaltime.E
 	if c.Name == ical.CompFreeBusy {
 		// RFC 4791 9.9: for VFREEBUSY the time-range test applies to
 		// the FREEBUSY periods, not to DTSTART/DTEND.
+		if evaluator == nil {
+			return true
+		}
 		for _, p := range c.Props.Values(ical.PropFreeBusy) {
 			for _, period := range strings.Split(p.Value, ",") {
-				if s, e, ok := index.ParsePeriod(strings.TrimSpace(period)); ok && overlapsSpan(s, e, rs, re) {
+				span, err := evaluator.Period(&p, strings.TrimSpace(period))
+				if err != nil {
+					stats.observe(err)
+					if timeEvaluationFailsOpen(err) {
+						return true
+					}
+					continue
+				}
+				if overlapsSpan(span.Start, span.End, rs, re) {
 					return true
 				}
 			}
