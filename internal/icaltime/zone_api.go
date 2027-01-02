@@ -79,6 +79,17 @@ func (z *ianaZoneAdapter) OffsetAt(instant time.Time) (int, error) {
 	return offset, nil
 }
 
+// CandidateOffsets samples the offset in effect at six-hour steps across a
+// ±72h window around the wall time's naive UTC approximation and returns the
+// distinct offsets seen, sorted. For the pinned vendored IANA data this
+// sampling is exhaustive: the largest absolute offset is 15h56m08s (Asia/
+// Manila LMT), so every candidate instant lies within ~16h of the naive
+// approximation and every relevant offset regime intersects the window by
+// >=56h; the shortest regime in the vendored data is ~95.7h (Africa/
+// Freetown, September 1939), well above the six-hour step, so every such
+// intersection contains a sample point. IANA updates must re-verify these
+// extremes (see docs/time-handling.md §5.2). Callers verify each candidate
+// by mapping back to local fields.
 func (z *ianaZoneAdapter) CandidateOffsets(wall WallTime) ([]int, error) {
 	naive := wall.Naive()
 	seen := make(map[int]struct{})

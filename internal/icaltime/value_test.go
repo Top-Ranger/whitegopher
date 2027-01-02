@@ -79,7 +79,7 @@ func TestStatusOf(t *testing.T) {
 
 func TestWallTimeValidation(t *testing.T) {
 	wall := WallTime{Year: 2026, Month: time.February, Day: 30, Form: FormFloating}
-	if _, err := ResolveWall(wall, time.UTC, GapUsePreTransitionOffset); StatusOf(err) != StatusInvalidValue {
+	if _, err := resolveWallWithZone(wall, utcZone{}, GapUsePreTransitionOffset); StatusOf(err) != StatusInvalidValue {
 		t.Fatalf("invalid wall time status = %s, error %v", StatusOf(err), err)
 	}
 }

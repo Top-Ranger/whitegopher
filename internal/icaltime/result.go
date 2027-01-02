@@ -18,6 +18,20 @@ const (
 	StatusError         Status = "error"
 )
 
+// AllStatuses lists every defined Status. It must be updated whenever a new
+// status is introduced so that consumers (filter fail-open classification,
+// metrics labels) can be audited for deliberate handling; see the
+// status-classification guard test in internal/dav.
+var AllStatuses = []Status{
+	StatusResolved,
+	StatusInvalidValue,
+	StatusUnknownZone,
+	StatusUnsupported,
+	StatusLimitExceeded,
+	StatusZoneCoverage,
+	StatusError,
+}
+
 type Result struct {
 	Instances []Instance
 	Status    Status
