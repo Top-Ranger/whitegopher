@@ -213,6 +213,58 @@ the DAV filter:
   `TestExchangeEmbeddedHistoricalRulesDiverseFromAlias`, and
   `TestExchangeDivergentZoneServerQuery`.
 
+### 2.7 Component/property time-range matrix (WP10.1)
+
+Component and property time-range filters implement the RFC 4791 section 9.9
+tables exactly through typed predicates in `internal/icaltime/match.go`;
+`internal/dav/calfilter.go` keeps the XML filter-tree logic, the fail-open
+policy, and metrics.
+
+- **`Evaluator.MatchComponent`** implements the VEVENT, VTODO, VJOURNAL, and
+  VFREEBUSY rows. VEVENT rows reduce to the generic occurrence overlap.
+  VTODO rows are selected by the presence of DTSTART, DURATION, DUE,
+  COMPLETED, and CREATED and keep their unusual inclusive boundaries: a
+  range starting exactly at an effective DUE (DTSTART+DURATION) matches,
+  while a range starting exactly at an explicit DUE does not; DUE-only and
+  COMPLETED-only rows are inclusive at the range end; CREATED-only matches
+  any range ending after CREATED; a VTODO with no temporal properties
+  matches every range. Property combinations the table does not define are
+  invalid-value. VJOURNAL without DTSTART is authoritatively false, and
+  VFREEBUSY gives DTSTART+DTEND priority with an inclusive DTEND boundary,
+  ignoring FREEBUSY periods and DURATION; otherwise each FREEBUSY period is
+  tested with strict boundaries irrespective of FBTYPE.
+- **Inclusive boundaries survive occurrence generation.** VTODO rows are
+  evaluated per recurrence instance through a builder that keeps instances
+  by the row predicate and stops expansion only once an instance starts
+  after the window end, so the generic window overlap cannot prune an
+  instance that touches the window edge.
+- **`Evaluator.MatchAlarm`** implements the VALARM condition
+  `(start <= trigger-time) AND (end > trigger-time)` for absolute
+  (VALUE=DATE-TIME) triggers and START/END-relative duration triggers
+  against the parent component, with every REPEAT occurrence tested and the
+  trigger count bounded by `MaxRecurrenceInstances` (exhaustion is
+  limit-exceeded and fails open). Per RFC 5545 3.6.6, an alarm missing
+  either REPEAT or DURATION does not repeat beyond the initial trigger.
+- **`Evaluator.MatchProperty`** implements the property condition
+  `(start <= date-time) AND (end > date-time)` for raw values and, when the
+  literal property is absent, the effective DTEND of a VEVENT or DUE of a
+  VTODO derived from DTSTART+DURATION. An absent property with no effective
+  value is authoritatively false. Per-instance property matching over
+  recurrence sets remains WP10.2 scope.
+- **Fail-open policy is unchanged**: unknown-zone, unsupported,
+  limit-exceeded, zone-coverage, and error results fail open; invalid-value
+  and authoritative non-matches do not. The SQL candidate prefilter remains
+  conservative (`last_occ >= start`, `first_occ <= end`, NULL bounds always
+  candidates), so inclusive-boundary matches are never pruned before the
+  precise predicate runs; the occurrence-index version stays 3 because
+  persisted bounds are unchanged.
+
+Focused tests mirror every non-recurrence matrix profile at the filter level
+(`internal/dav/time_range_matrix_test.go`), the predicate level
+(`internal/icaltime/match_test.go`), and the REPORT level including SQL
+prefilter interaction (`internal/dav/time_range_matrix_report_test.go`).
+The external `19d.26` checkpoint is run separately against caldavtest.
+
 ## 3. Component architecture
 
 ```text

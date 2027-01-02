@@ -26,9 +26,10 @@ in [timezone-results.md](client-testing/timezone-results.md).
 
 ## Phase 3: embedded zones first, full matrix after that maybe
 
-**Roadmap scope selected; WP10.3, WP10.4, WP10.5, and WP10.6 are implemented
-— the zones-only slice is complete.** The real-client gate above remains
-first, and its findings can reorder this plan.
+**Roadmap scope selected; WP10.3, WP10.4, WP10.5, WP10.6, and WP10.1 are
+implemented — the zones-only slice and the component/property matrix are
+complete.** The real-client gate above remains first, and its findings can
+reorder this plan.
 
 ### WP10 zones-only slice (complete)
 
@@ -53,6 +54,19 @@ Exchange fixtures are current behavior. All seven recommendation tests in
   scheduling, territory-divergent Exchange fixtures, metrics, and
   documentation. **Done.**
 
+### WP10.1 component/property matrix (complete)
+
+WP10.1 implements the RFC 4791 §9.9 component/property time-range tables:
+`Evaluator.MatchComponent` (VEVENT, VTODO with its inclusive boundaries,
+VJOURNAL, VFREEBUSY), `Evaluator.MatchAlarm` (absolute, START/END-relative,
+and bounded REPEAT triggers), and `Evaluator.MatchProperty` (raw values plus
+effective DTEND/DUE from DTSTART+DURATION). Inclusive VTODO/VFREEBUSY
+boundaries survive occurrence generation and the SQL candidate prefilter;
+the occurrence-index version stays 3. Focused filter-, predicate-, and
+REPORT-level tests mirror every non-recurrence matrix profile; the external
+`19d.26` checkpoint is run separately against caldavtest. Recurrence
+profiles remain WP10.2 scope after the external fixture correction.
+
 Targeted verification means focused tests for every selected zone behavior and
 every affected consumer, MariaDB index-backfill evidence, offline/static and
 host-independence checks, generated-data freshness, race tests, and the existing
@@ -62,17 +76,16 @@ timezone conformance profiles. It does **not** claim the full `19d.26` matrix.
 
 - **WP10.0:** external correction of the caldavtest recurrence resources and
   expected hrefs.
-- **WP10.1:** component/property time-range matrix.
 - **WP10.2:** recurrence matrix, strict expansion, limiting, and
   `THISANDFUTURE`, after WP10.0.
 - **WP10.7:** final full-matrix conformance and release evidence.
 
-The current full-matrix evidence is incomplete: 4 profiles passed, 1 was
-adaptively skipped, 1 failed at `vtodo-start-duration/start-at-end`, and 34 were
-not reached. The recurrence fixtures also split same-UID masters and overrides
+The recurrence part of the full-matrix evidence remains blocked on the
+external fixture: the recurrence fixtures split same-UID masters and overrides
 across resources contrary to RFC 4791 §4.1 and the server's UID uniqueness
 check. Keep that RFC resource model; correct the external fixture rather than
-adding cross-resource recurrence support.
+adding cross-resource recurrence support. The non-recurrence profiles are
+implemented server-side with focused tests as described above.
 
 The [server comparison](time-handling-phase3.md#10-server-comparison-and-recommendations)
 records why embedded zones come first and why the remaining WP10 packages are

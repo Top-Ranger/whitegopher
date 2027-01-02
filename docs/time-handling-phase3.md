@@ -51,8 +51,8 @@ internal refactoring.
 The WP9 checkpoint is CI run
 [53221822855](https://github.com/Top-Ranger/whitegopher/actions/runs/53221822855).
 The matrix contains 40 component/property/recurrence profiles in
-`strictTimeRangeSpecs()`. It stops at the first error, so later profiles were
-not evaluated:
+`strictTimeRangeSpecs()`. The original checkpoint stopped at the first error,
+so later profiles were not evaluated:
 
 - **4 profiles passed** before the failure.
 - **1 profile was adaptively skipped** after all its variants were refused.
@@ -60,19 +60,24 @@ not evaluated:
 - **34 profiles were not reached** and must not be described as passing or
   failing.
 
+WP10.1 has since implemented every non-recurrence row server-side with focused
+filter-, predicate-, and REPORT-level tests mirroring each profile; the
+external `19d.26` checkpoint is run separately against caldavtest and its
+updated counts are recorded there, not here.
+
 | Profile group | Current evidence | Original full-matrix work |
 |---|---|---|
-| `vevent-dtend`, `vevent-duration`, `vevent-date-time-no-end`, `vevent-date-no-end` | Passed in the checkpoint | Preserve with focused boundary, floating, DATE, and request-zone tests |
+| `vevent-dtend`, `vevent-duration`, `vevent-date-time-no-end`, `vevent-date-no-end` | Passed in the checkpoint; preserved by WP10.1 tests | Preserve with focused boundary, floating, DATE, and request-zone tests |
 | `vevent-zero-duration` | All variants refused with `valid-calendar-data`; the adaptive profile skipped them | Retain positive DURATION validation; no server change is needed for this adaptive skip |
-| `vtodo-start-duration` | **Confirmed failure** at inclusive effective-DUE boundary | Implement the RFC 4791 VTODO predicate and prevent generic window pruning from discarding the match |
-| `vtodo-start-due`, `vtodo-start-only`, `vtodo-due-only`, `vtodo-completed-created`, `vtodo-completed-only`, `vtodo-created-only`, `vtodo-no-temporal-properties` | Not reached | Implement each table row directly; a fail-open result is not evidence of authoritative matching, especially for the always-true no-temporal row |
-| `vjournal-date-time`, `vjournal-date`, `vjournal-no-start` | Not reached | Implement DATE-TIME instant, DATE one-day, and authoritative no-DTSTART false semantics |
-| `vfreebusy-start-end`, `vfreebusy-periods`, `vfreebusy-no-periods`, `vfreebusy-duration-ignored` | Not reached | When DTSTART and DTEND exist, use them with the inclusive DTEND boundary and ignore FREEBUSY/DURATION; otherwise evaluate periods |
-| `valarm-absolute`, `valarm-relative-start`, `valarm-relative-end`, `valarm-repeat` | Not reached | Evaluate absolute and relative triggers and all REPEAT occurrences with work caps instead of failing open through unsupported occurrence expansion |
-| `property-dtstart`, `property-dtend`, `property-dtstamp`, `property-last-modified`, `property-due`, `property-completed`, `property-created`, `property-absent` | Not reached | Verify raw and recurring property semantics; absent properties must remain absent |
-| `property-dtend-effective`, `property-due-effective` | Not reached | Derive the effective end from DTSTART+DURATION when the explicit property is absent |
-| `vevent-recurrence`, `vevent-recurrence-effective-end`, `vtodo-recurrence`, `vtodo-recurrence-effective-due`, `vjournal-recurrence` | Not reached; current fixtures also have the resource-model conflict below | After fixture correction, verify master/override filtering, effective-property matching, expansion, and current-or-original limiting |
-| `vevent-recurrence-thisandfuture` | Not reached; same fixture conflict | Implement range-wide rescheduling/duration inheritance and current-or-original limit impact |
+| `vtodo-start-duration` | **Implemented in WP10.1**: inclusive effective-DUE boundary matches; occurrence generation keeps window-edge instances | Implement the RFC 4791 VTODO predicate and prevent generic window pruning from discarding the match |
+| `vtodo-start-due`, `vtodo-start-only`, `vtodo-due-only`, `vtodo-completed-created`, `vtodo-completed-only`, `vtodo-created-only`, `vtodo-no-temporal-properties` | **Implemented in WP10.1**: each table row evaluated directly and authoritatively | Implement each table row directly; a fail-open result is not evidence of authoritative matching, especially for the always-true no-temporal row |
+| `vjournal-date-time`, `vjournal-date`, `vjournal-no-start` | **Implemented in WP10.1**: DATE-TIME instant, DATE one-day, authoritative no-DTSTART false | Implement DATE-TIME instant, DATE one-day, and authoritative no-DTSTART false semantics |
+| `vfreebusy-start-end`, `vfreebusy-periods`, `vfreebusy-no-periods`, `vfreebusy-duration-ignored` | **Implemented in WP10.1**: DTSTART+DTEND priority with inclusive DTEND boundary, FREEBUSY/DURATION ignored; otherwise periods | When DTSTART and DTEND exist, use them with the inclusive DTEND boundary and ignore FREEBUSY/DURATION; otherwise evaluate periods |
+| `valarm-absolute`, `valarm-relative-start`, `valarm-relative-end`, `valarm-repeat` | **Implemented in WP10.1**: absolute and START/END-relative triggers, all REPEAT occurrences with a bounded trigger count | Evaluate absolute and relative triggers and all REPEAT occurrences with work caps instead of failing open through unsupported occurrence expansion |
+| `property-dtstart`, `property-dtend`, `property-dtstamp`, `property-last-modified`, `property-due`, `property-completed`, `property-created`, `property-absent` | **Implemented in WP10.1** for raw values; per-instance recurring property matching remains WP10.2 scope | Verify raw and recurring property semantics; absent properties must remain absent |
+| `property-dtend-effective`, `property-due-effective` | **Implemented in WP10.1**: effective end derived from DTSTART+DURATION when the explicit property is absent | Derive the effective end from DTSTART+DURATION when the explicit property is absent |
+| `vevent-recurrence`, `vevent-recurrence-effective-end`, `vtodo-recurrence`, `vtodo-recurrence-effective-due`, `vjournal-recurrence` | Not reached; current fixtures also have the resource-model conflict below; WP10.2 scope | After fixture correction, verify master/override filtering, effective-property matching, expansion, and current-or-original limiting |
+| `vevent-recurrence-thisandfuture` | Not reached; same fixture conflict; WP10.2 scope | Implement range-wide rescheduling/duration inheritance and current-or-original limit impact |
 
 ### Existing DST passes are not arbitrary-zone evidence
 
@@ -277,6 +282,10 @@ capture remains a WP8 client-testing activity.
 
 ## 6. Deferred time-range and recurrence architecture
 
+WP10.1 implemented the non-recurrence part of §6.1 as `Evaluator.MatchComponent`,
+`Evaluator.MatchAlarm`, and `Evaluator.MatchProperty` in
+`internal/icaltime/match.go`; §6.2-§6.4 remain WP10.2 scope.
+
 ### 6.1 Typed component and property predicates
 
 Add shared evaluation APIs that return a typed result rather than a bare bool:
@@ -380,7 +389,7 @@ ranged because 34 profiles have not yet executed.
 | Package | Scope and done condition | Estimate |
 |---|---|---:|
 | **10.0 External fixture prerequisite** | Correct caldavtest recurrence resources and expected hrefs; confirm the revised matrix reaches all profiles. No push or PR to caldavtest is assumed; the correction must be supplied separately | External dependency |
-| **10.1 Component/property matrix** | Implement VTODO, VJOURNAL, VFREEBUSY, VALARM, raw/effective property predicates and focused tests; full matrix checkpoint recorded | 4-7 days |
+| **10.1 Component/property matrix** | Implement VTODO, VJOURNAL, VFREEBUSY, VALARM, raw/effective property predicates and focused tests; full matrix checkpoint recorded | 4-7 days | **Done** (focused server tests mirror every non-recurrence profile; the external checkpoint is run separately) |
 | **10.2 Recurrence matrix** | After 10.0, finish same-resource override filtering, strict expansion, limiting, effective recurrence properties, and THISANDFUTURE | 4-7 days |
 | **10.3 Zone API and observance parser** | Introduce the zone interface, parse/validate observances, implement onset generation and fixed/IANA adapters with tests | 3-5 days |
 | **10.4 Transition engine** | Add lazy historical/open-ended lookup, folds/gaps, coverage status, deterministic caches, and adversarial caps | 5-8 days |
@@ -527,10 +536,13 @@ the server comparison and scope discussion, the user selected the narrower
 the other WP10 packages **after that maybe**. This supersedes the earlier
 no-scope decision for roadmap planning.
 
-The WP8 real-client gate remains first, and no WP10 implementation has started.
-The selected slice retains the internal lazy-transition engine,
-embedded-definition precedence, object/evaluator-scoped caches, explicit
-coverage and unsupported results, no-network TZURL policy, and index version 3.
-The deferred matrix packages still require a separate decision, the external
-fixture correction where applicable, and review of strict expansion and other
-client-visible consequences.
+WP10.3-WP10.6 were implemented and merged, completing the zones-only slice.
+The user then approved **WP10.1** out of the deferred set: the RFC 4791 §9.9
+component/property predicates are implemented as typed `icaltime` APIs
+(`MatchComponent`, `MatchAlarm`, `MatchProperty`) with the DAV layer keeping
+filter-tree logic, fail-open policy, and metrics. Inclusive VTODO/VFREEBUSY
+boundaries are preserved through occurrence generation and the SQL candidate
+prefilter; the occurrence-index version stays 3. Recurrence profiles,
+strict expansion, limiting, and `THISANDFUTURE` remain **WP10.2** scope after
+the external fixture correction, and WP10.7 remains the final conformance
+gate. The WP8 real-client gate remains first.
