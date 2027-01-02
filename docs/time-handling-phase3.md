@@ -76,9 +76,9 @@ not evaluated:
 `19d.35` through `19d.35d` pass in CI. Their zone is named
 `America/New_York`, and the current resolver can satisfy them through the
 vendored IANA location without interpreting the embedded observances
-(`internal/icaltime/zone.go:110`). They remain useful regression tests, but WP10
-must add custom zones and an IANA-named zone whose embedded rules deliberately
-differ from the vendored IANA rules.
+(`Evaluator.resolveDefinition` in `internal/icaltime/zone.go`). They remain
+useful regression tests, but WP10 must add custom zones and an IANA-named zone
+whose embedded rules deliberately differ from the vendored IANA rules.
 
 ## 3. Standards constraints that affect the design
 
@@ -88,9 +88,9 @@ RFC 4791 section 4.1 requires components with the same UID in a collection to
 be in the same calendar object resource so that a recurrence set is kept
 together. `strictTimeRangeRecurrenceResources` currently creates separate
 master and override resources
-(`caldavtest/internal/groups/strict_time_range_recurrence.go:32`). White
-Gopher already rejects that second PUT with `no-uid-conflict`
-(`internal/store/objects.go:123`).
+(`strictTimeRangeRecurrenceResources` in
+`caldavtest/internal/groups/strict_time_range_recurrence.go`). White Gopher
+already rejects that second PUT with `no-uid-conflict` in `Store.putObject`.
 
 **Decision:** keep that standards-compliant behavior. The external fixture
 must place the master and overrides in one resource and adjust its expected
@@ -107,7 +107,7 @@ conformance oracle additionally expects no initial `RECURRENCE-ID`, no `TZID`
 anywhere in the expanded response, and UTC DATE-TIME output for its floating
 variants using the collection zone.
 
-Current WP9 tests intentionally preserve floating values, emit an initial
+Current tests intentionally preserve floating values, emit an initial
 `RECURRENCE-ID`, and retain a zone needed by a pass-through component. WP10
 must update those tests and the architecture document if the strict output
 contract above is approved. `limit-recurrence-set` is different: it preserves
