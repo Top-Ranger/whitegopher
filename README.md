@@ -40,7 +40,7 @@ migrating from other servers (converters: [whitegopher-contrib](https://github.c
 | [docs/data-format.md](docs/data-format.md) | the import/export data format, for writing converters from other servers and for GDPR exports |
 | [docs/client-testing.md](docs/client-testing.md) | checklist, test data and evidence template for real-client verification |
 | [docs/time-handling.md](docs/time-handling.md) | current architecture, semantics, limits, and design decisions for floating-time and timezone handling |
-| [docs/time-handling-phase3.md](docs/time-handling-phase3.md) | held phase-3 proposal, compatibility matrix, and estimate; not approved or implemented |
+| [docs/time-handling-phase3.md](docs/time-handling-phase3.md) | VTIMEZONE server comparison, selected zones-only roadmap scope, deferred matrix, and estimates; not implemented |
 | [docs/roadmap.md](docs/roadmap.md) | high-level priorities |
 | [deploy/](deploy) | systemd unit, example config and env file, Caddy and nginx configs |
 
@@ -99,7 +99,7 @@ CI additionally runs the black-box conformance suite
 built from the change (see the `caldavtest` job in `.github/workflows/ci.yml`).
 The build fails on any recorded `FAIL`. The full
 `19d.26-time-range-component-matrix` profile is explicitly excluded and
-documented in [the held phase-3 proposal](docs/time-handling-phase3.md), while
+documented in [the deferred phase-3 matrix proposal](docs/time-handling-phase3.md), while
 `19d.8-floating-time-filter-timezone` must explicitly PASS. `SKIP`s are expected
 and fine — they cover optional features whitegopher does not advertise (locking,
 ACL, DeltaV, DASL, ...) and SHOULD-level behavior it deliberately does not

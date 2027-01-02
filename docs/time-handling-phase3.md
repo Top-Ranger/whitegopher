@@ -1,17 +1,18 @@
 # Phase 3 time handling: embedded zones and the full time-range matrix
 
-**Status: ON HOLD by explicit user decision. The design was not approved and no
-WP10 implementation has started.**
+**Status: WP10.3–WP10.6 plus targeted verification selected for the roadmap
+after the WP8 real-client gate. No WP10 implementation has started. WP10.0,
+WP10.1, WP10.2, and WP10.7 are deferred under “after that maybe”.**
 
-This document records the proposal presented at the WP10 design gate required
-by [roadmap.md](roadmap.md) and the subsequent decision to hold the work. It
-does not record implemented behavior or authorization to implement. WP1-WP9
-behavior remains as described in [time-handling.md](time-handling.md), and WP8
-real-client testing remains unrun.
+This document records the original proposal, the subsequent server comparison,
+and the narrower roadmap selection. It does not record implemented behavior or
+move the real-client gate. WP1-WP9 behavior remains as described in
+[time-handling.md](time-handling.md), and WP8 real-client testing remains unrun.
 
-## 1. Proposal recommendation (not approved)
+## 1. Original proposal recommendation
 
-The proposal recommended two related but separately reviewable work streams:
+The original proposal recommended two related but separately reviewable work
+streams:
 
 1. **General embedded `VTIMEZONE` evaluation.** Interpret the observances in
    the supplied component instead of identifying a zone only by its TZID.
@@ -57,7 +58,7 @@ not evaluated:
 - **34 profiles were not reached** and must not be described as passing or
   failing.
 
-| Profile group | Current evidence | Required WP10 work |
+| Profile group | Current evidence | Original full-matrix work |
 |---|---|---|
 | `vevent-dtend`, `vevent-duration`, `vevent-date-time-no-end`, `vevent-date-no-end` | Passed in the checkpoint | Preserve with focused boundary, floating, DATE, and request-zone tests |
 | `vevent-zero-duration` | All variants refused with `valid-calendar-data`; the adaptive profile skipped them | Retain positive DURATION validation; no server change is needed for this adaptive skip |
@@ -139,7 +140,7 @@ the master and selected overrides in their original forms.
 | **Internal zone interface plus lazy observance transitions** | Reuses existing parsing/recurrence code, supports custom rules and explicit coverage failures, and avoids host dependence | **Choose** |
 | Fetch `TZURL` on demand | Introduces SSRF, network dependence, privacy, caching, and supply-chain problems; results would no longer be determined by the stored object | Reject; preserve but do not dereference |
 | Support master/override split across resources | Contradicts RFC 4791 and the existing UID uniqueness check; affects storage, sharing, scheduling, and indexing | Reject; correct the external fixture |
-| Weaken strict expansion to preserve WP9 output | Avoids test changes but cannot satisfy the approved conformance output contract | Reject if strict matrix conformance is the goal |
+| Weaken strict expansion to preserve WP9 output | Avoids test changes but cannot satisfy the required conformance output contract | Reject if strict matrix conformance is the goal |
 
 ## 5. Embedded-zone architecture
 
@@ -272,7 +273,7 @@ territory-specific bare-alias behavior must supply an explicit IANA hint or a
 separately designed calendar/user setting. Real Outlook/Exchange payload
 capture remains a WP8 client-testing activity.
 
-## 6. Time-range and recurrence architecture
+## 6. Deferred time-range and recurrence architecture
 
 ### 6.1 Typed component and property predicates
 
@@ -311,7 +312,7 @@ does not claim all RFC 5545 recurrence forms merely because the matrix passes.
 
 ### 6.3 Strict expansion
 
-For approved strict expansion:
+For deferred strict expansion, if later approved:
 
 - emit only instances matching the same component-aware predicate as filtering;
 - remove RRULE, RDATE, EXRULE, and EXDATE from expanded instances;
@@ -344,25 +345,29 @@ retained rather than silently misexpanded.
 
 ## 7. Index and client consequences
 
-Change `CurrentIndexVersion` from **2 to 3** in the first WP10 package that
-changes persisted occurrence bounds, and keep it at 3 for the remaining WP10
-packages. Embedded rules can change bounds even for an IANA-named zone, and new
-VTODO/property semantics can change which objects need authoritative bounds.
-Version-mismatch rows must remain candidates and the existing backfill must
-reindex older rows. Add MariaDB integration evidence; a unit-only run is not
-enough.
+For the selected slice, change `CurrentIndexVersion` from **2 to 3** in WP10.5
+when persisted occurrence bounds change. Keep it at 3 if deferred WP10 packages
+are approved later. Embedded rules can change bounds even for an IANA-named
+zone; deferred VTODO/property semantics can also change which objects need
+authoritative bounds. Version-mismatch rows must remain candidates and the
+existing backfill must reindex older rows. Add MariaDB integration evidence; a
+unit-only run is not enough.
 
-Client-visible consequences are intentional:
+Selected-slice client-visible consequences are:
 
-- exact-boundary filter result sets change to the RFC predicates;
 - embedded custom rules can produce different instants from the old IANA or
   Windows approximation;
-- strict expansion output changes to UTC DATE-TIME values, removes zone
-  references, and omits the initial recurrence ID;
 - bare Windows aliases and missing query/collection zones retain their current
   documented approximations;
 - `TZURL` is not fetched, and real-client behavior remains unverified until
   WP8 testing is performed.
+
+If the deferred matrix packages are approved later, their separate
+client-visible consequences are:
+
+- exact-boundary filter result sets change to the RFC predicates;
+- strict expansion output changes to UTC DATE-TIME values, removes zone
+  references, and omits the initial recurrence ID.
 
 ## 8. Work packages and estimate
 
@@ -377,47 +382,153 @@ ranged because 34 profiles have not yet executed.
 | **10.2 Recurrence matrix** | After 10.0, finish same-resource override filtering, strict expansion, limiting, effective recurrence properties, and THISANDFUTURE | 4-7 days |
 | **10.3 Zone API and observance parser** | Introduce the zone interface, parse/validate observances, implement onset generation and fixed/IANA adapters with tests | 3-5 days |
 | **10.4 Transition engine** | Add lazy historical/open-ended lookup, folds/gaps, coverage status, deterministic caches, and adversarial caps | 5-8 days |
-| **10.5 Consumer/index integration** | Connect query, index, expansion, free/busy, scheduling and sharing; bump index to 3; prove backfill and host independence | 3-5 days |
+| **10.5 Consumer/index integration** | Connect query, index, existing expansion, free/busy, scheduling and sharing; bump index to 3; prove backfill and host independence; strict output remains in 10.2 | 3-5 days |
 | **10.6 TZURL/Exchange hardening** | Add no-network TZURL tests, territory-divergent Exchange fixtures, metrics and documentation | 2-3 days |
 | **10.7 Final conformance and release evidence** | Run the complete matrix repeatedly, enable `19d.26` only on explicit PASS, run MariaDB/race/static suites, update all evidence | 3-5 days |
-| **Total recommended scope** | 10.1-10.7; 10.0 is an external prerequisite | **24-40 engineering days** |
+| **Original full-scope total** | 10.1-10.7; 10.0 is an external prerequisite | **24-40 engineering days** |
 
-A zones-only approval (10.3-10.6 plus targeted verification) is approximately
-**15-25 days**. A matrix-only approval (10.1, 10.2, and targeted verification,
-after 10.0) is approximately **10-18 days**. Adding cross-resource recurrence
-support is not included and would require a new design and estimate.
+The selected roadmap scope is **10.3-10.6 plus targeted verification**,
+approximately **15-25 days**, after the WP8 real-client gate. The original full
+scope and the matrix-only alternative (10.1, 10.2, and targeted verification,
+after 10.0; approximately **10-18 days**) are retained only under
+**after that maybe**.
+Adding cross-resource recurrence support is not included and would require a
+new design and estimate.
 
 ## 9. Verification required for completion
 
-- Mirror every matrix profile in focused server tests so a stop-at-first-error
-  harness cannot hide unreviewed behavior.
-- Run the full `19d.26` checkpoint after each package and update the matrix with
-  exact passed/skipped/failed/not-reached counts. Remove the CI exclusion and
-  require an explicit PASS line only when the complete required profile passes.
-- Add custom embedded-zone tests for historical RRULE/RDATE changes, open-ended
-  futures, pre-first coverage, folds, gaps, second-resolution offsets,
+### 9.1 Selected zones-only slice
+
+Targeted verification for WP10.3-WP10.6 includes:
+
+- Turn every recommendation test in
+  [zone_recommendations_test.go](../internal/icaltime/zone_recommendations_test.go)
+  into passing behavior; its current failures are design evidence, not
+  conformance evidence.
+- Cover historical RRULE/RDATE changes, open-ended futures beyond 2038,
+  pre-first coverage, folds, gaps, second-resolution offsets,
   duplicate/conflicting onsets, malformed rules, and cap exhaustion.
-- Prove embedded precedence with a custom TZID and with `America/New_York`
-  rules that deliberately disagree with vendored IANA data.
-- Exercise every consumer: query/filter, occurrence index and backfill,
-  expansion, limiting, collection/direct free/busy, scheduling, notifications,
-  and per-user sharing projection.
+- Prove embedded precedence with a custom TZID, an `America/New_York` definition
+  that deliberately disagrees with vendored IANA data, and a Windows/Exchange
+  definition that disagrees with the CLDR default alias.
+- Exercise query/filter, occurrence index and backfill, expansion, limiting,
+  collection/direct free/busy, scheduling, notifications, and per-user sharing
+  projection independently of the deferred component/property matrix.
+- Bump the occurrence index to version 3 when persisted bounds change and prove
+  MariaDB backfill, version-mismatch candidacy, and concurrent-writer behavior.
 - Run offline/static builds, `ZONEINFO=/nonexistent`, generated-data freshness,
-  race tests, full non-database tests, and GitHub MariaDB integration and
-  conformance jobs.
-- Keep every WP8 real-client row **Not run** unless separately executed with
-  exact client/OS versions and evidence.
+  race tests, full non-database tests, and GitHub MariaDB integration jobs.
+- Run and record the existing automated timezone profiles. Do not remove the
+  `19d.26` exclusion or claim full-matrix conformance as part of this slice.
+- Keep the WP8 real-client gate separate and first. Keep every real-client row
+  **Not run** unless separately executed with exact client/OS versions and
+  evidence.
 
-## 10. Decision record: hold
+### 9.2 Deferred full-matrix scope
 
-At the design gate, the user explicitly selected **Hold WP10**. No full,
-zones-only, or matrix-only scope was approved. Implementation is on hold and
-must not start. The proposal, compatibility matrix, and estimates are retained
-for possible later review; they are not authorization to implement.
+If WP10.0-WP10.2 and WP10.7 are approved later, their completion additionally
+requires:
 
-Restarting WP10 requires an explicit user decision that lifts the hold and
-approves the design, compatibility matrix, estimate, and scope. That review
-must include the internal lazy-transition engine, no-network `TZURL` policy,
-embedded-definition precedence, strict expansion changes, same-resource UID
-uniqueness and the external fixture conflict, index version 3, and the
-client-visible consequences described above.
+- The external recurrence-fixture correction before recurrence-matrix work.
+- Focused server tests for every matrix profile so a stop-at-first-error harness
+  cannot hide unreviewed behavior.
+- A full `19d.26` checkpoint after each package, with exact
+  passed/skipped/failed/not-reached counts. Remove the CI exclusion and require
+  an explicit PASS only when the complete required profile passes.
+- Separate review of strict expansion's client-visible output changes and the
+  final MariaDB/race/static/conformance release evidence.
+
+## 10. Server comparison and recommendations
+
+### 10.1 Parsing levels
+
+The comparison uses these levels:
+
+- **L0:** structural parse/preserve/generate only.
+- **L1:** TZID or alias resolution through external IANA/system data; embedded
+  observances are not authoritative.
+- **L2:** embedded fixed-offset or single-observance evaluation.
+- **L3:** actual STANDARD/DAYLIGHT transition evaluation using DTSTART, RDATE,
+  and RRULE.
+- **L4:** robust arbitrary zones with embedded precedence, object isolation,
+  historical/open-ended coverage, explicit unsupported/coverage behavior, and
+  bounded fold/gap handling.
+
+| Server | Level found | Evidence and important limits |
+|---|---|---|
+| Radicale | **L3+, closest to L4** | Current `vobject` evaluates real observances; embedded definitions beat IANA names and are object-scoped. Its engine is restricted to yearly rules with at most one onset per year, guesses an offset before the first onset, and uses input order for equal onsets. The dependency range is version-sensitive: `vobject>=0.9.11,!=0.9.14`. |
+| Rustical | **L1** | `caldata 0.20.0` parses observance structure but converts it to `Option<chrono_tz::Tz>` using X-LIC-LOCATION, an IANA TZID, or proprietary mappings. Unknown custom zones become `InvalidTZID`; some property filtering still has `TODO: Respect timezones`. |
+| Xandikos | **L3 for otherwise-unknown custom TZIDs; L1 for known names and query/collection fallback** | Uses `dateutil.tz.tzical` for custom zones, but known IANA/Windows names bypass embedded rules. Its global cache keeps the first custom definition process-wide. Query/collection handling extracts TZID and calls `ZoneInfo(tzid)`; recurrence indexing falls back to full-file evaluation for unresolvable custom TZIDs. |
+| DAViCal | **L1, provisional** | Available evidence indicates TZID-to-Olson mapping rather than embedded transition evaluation. Official GitLab source could not be accessed during this review, so this row is not source-verified to the same standard as the others. |
+| Baikal | **L1** | Through sabre-vobject it uses PHP/IANA identifiers, Windows/Exchange/Lotus maps, X-LIC-LOCATION, and Microsoft hints. It does not evaluate observance offsets, RRULE, or RDATE. Fixed offsets work when encoded in the TZID itself, such as `GMT+0100`; failure can use PHP's default timezone. |
+| White Gopher current | **L2 + L1 fallback** | Exact fixed embedded definitions win. Otherwise resolution tries IANA, X-LIC-LOCATION, then Windows aliases. A non-fixed embedded IANA-named zone uses the named-location approximation; an unknown custom DST zone remains unknown. |
+
+Local probes against current Radicale/vobject and Xandikos/icalendar showed why
+these distinctions matter:
+
+- Radicale honored an embedded `America/New_York` definition with a +09:00
+  offset; Xandikos/icalendar returned -04:00 from `ZoneInfo`.
+- Two objects sharing a custom TZID but carrying different offsets remained
+  independent in Radicale/vobject. Xandikos reused the first +09:00 definition
+  for the second object's +03:00 definition.
+- Open-ended custom DST rules worked in 2040 in both engines; Xandikos must not
+  be described as capping them at 2038.
+- Both engines invented offsets before the first onset in the probes. Radicale
+  also rejected a monthly observance rule with `UnsupportedError`; that result
+  must not be generalized to every allowed deployed vobject version.
+
+### 10.2 Recommendations for White Gopher
+
+1. **Embedded definitions are authoritative**, including when their TZID is an
+   IANA or Windows name.
+2. **Never silently substitute a named zone after failed embedded evaluation.**
+   Unsupported rules, inadequate coverage, conflicting onsets, and exhausted
+   caps need explicit invalid or incomplete results.
+3. **Definitions and mutable caches are object/evaluator-scoped.** Equal TZID
+   strings in different objects must not share transitional state.
+4. **Reuse naive-local recurrence and existing wall-time policies.** Calculate
+   `onset UTC = local onset fields - TZOFFSETFROM`, choose the earliest instant
+   in a fold, and retain the pre-transition-offset gap policy.
+5. **Label valid unsupported forms honestly.** A restricted increment must
+   return an explicit incomplete result, not invalid-value, unknown-zone, or a
+   named-location approximation, and must document its supported subset.
+6. **Preserve TZURL but never dereference it.** Evaluation remains offline and
+   deterministic across PUT, REPORT, indexing, expansion, free/busy, and
+   scheduling.
+7. **Keep zone work and index versioning independent of the RFC 4791 matrix.**
+   Change persisted bounds with index version 3 and backfill, and test each
+   consumer without requiring the full component/property/recurrence matrix.
+
+There is one focused test per recommendation in
+[zone_recommendations_test.go](../internal/icaltime/zone_recommendations_test.go).
+The tests describe the selected future behavior; they are not evidence that the
+current implementation already satisfies it.
+
+### 10.3 Scope decision
+
+The selected scope is **less than full phase 3, and not more**. After the WP8
+real-client gate, do **WP10.3-WP10.6 plus targeted verification**. WP10.0,
+WP10.1, WP10.2, and WP10.7 are **after that maybe**. This keeps embedded-zone
+correctness independent of the blocked recurrence fixtures and the much broader
+component/property matrix.
+
+The selection does not add cross-resource recurrence support, TZURL retrieval,
+a runtime timezone service, or a new timezone dependency. Strict expansion and
+full-matrix conformance remain deferred rather than being smuggled into the
+zones-only slice.
+
+## 11. Decision record
+
+At the original design gate, the user explicitly selected **Hold WP10**. After
+the server comparison and scope discussion, the user selected the narrower
+**WP10.3-WP10.6 plus targeted verification** stream for the roadmap and marked
+the other WP10 packages **after that maybe**. This supersedes the earlier
+no-scope decision for roadmap planning.
+
+The WP8 real-client gate remains first, and no WP10 implementation has started.
+The selected slice retains the internal lazy-transition engine,
+embedded-definition precedence, object/evaluator-scoped caches, explicit
+coverage and unsupported results, no-network TZURL policy, and index version 3.
+The deferred matrix packages still require a separate decision, the external
+fixture correction where applicable, and review of strict expansion and other
+client-visible consequences.
