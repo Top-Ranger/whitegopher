@@ -32,7 +32,7 @@ func parseIfSyncConds(h string) []ifSyncCond {
 			val := h[i+1 : i+1+j]
 			i += j + 2
 			if inList {
-				if len(conds) > 0 && strings.HasPrefix(val, "urn:whitegopher:sync:") {
+				if len(conds) > 0 && strings.HasPrefix(val, syncTokenPrefix) {
 					conds[len(conds)-1].tokens = append(conds[len(conds)-1].tokens, val)
 				}
 			} else {
@@ -87,7 +87,7 @@ func (s *Server) resolveIfTag(tag string, u store.User) (store.Collection, bool)
 // matches, and the header is satisfied when any resolvable list is.
 func (s *Server) ifSyncTokenStale(r *http.Request, u store.User) bool {
 	h := r.Header.Get("If")
-	if !strings.Contains(h, "urn:whitegopher:sync:") {
+	if !strings.Contains(h, syncTokenPrefix) {
 		return false
 	}
 	resolvable := false

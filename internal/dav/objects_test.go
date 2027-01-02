@@ -112,7 +112,7 @@ func TestCalendarLifecycle(t *testing.T) {
 		}
 	}
 	// The ctag is the collection-scoped sync token at the current sequence.
-	if !regexp.MustCompile(`urn:whitegopher:sync:\d+:2`).MatchString(b) {
+	if !regexp.MustCompile(`tag:msoll\.eu,2027:whitegopher:sync:\d+:2`).MatchString(b) {
 		t.Fatalf("missing collection-scoped sync token with seq 2 in %s", b)
 	}
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/", `<propfind xmlns="DAV:"><allprop/></propfind>`, "Depth", "1")

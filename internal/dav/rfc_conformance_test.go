@@ -39,7 +39,7 @@ func TestSyncTokenCollectionScoped(t *testing.T) {
 	st, b, _ = c.req("REPORT", "/dav/calendars/alice/b/", strings.Replace(body, tokA, tokB, 1), "Depth", "0")
 	expect(t, st, 207, b)
 	// A forged token is rejected too.
-	st, b, _ = c.req("REPORT", "/dav/calendars/alice/b/", strings.Replace(body, tokA, "urn:whitegopher:sync:99:99", 1), "Depth", "0")
+	st, b, _ = c.req("REPORT", "/dav/calendars/alice/b/", strings.Replace(body, tokA, "tag:msoll.eu,2027:whitegopher:sync:99:99", 1), "Depth", "0")
 	expect(t, st, 403, b)
 	has(t, b, "valid-sync-token")
 }
@@ -50,14 +50,14 @@ func TestSyncTokenProtectedProperty(t *testing.T) {
 	expect(t, st, 201, b)
 	before := syncTokenOf(t, c, "/dav/calendars/alice/protected/")
 	for _, operation := range []string{"set", "remove"} {
-		st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/protected/", `<d:propertyupdate xmlns:d="DAV:"><d:`+operation+`><d:prop><d:sync-token>urn:whitegopher:sync:1:1</d:sync-token></d:prop></d:`+operation+`></d:propertyupdate>`)
+		st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/protected/", `<d:propertyupdate xmlns:d="DAV:"><d:`+operation+`><d:prop><d:sync-token>tag:msoll.eu,2027:whitegopher:sync:1:1</d:sync-token></d:prop></d:`+operation+`></d:propertyupdate>`)
 		expect(t, st, 207, b)
 		has(t, b, "403 Forbidden", "cannot-modify-protected-property")
 		if after := syncTokenOf(t, c, "/dav/calendars/alice/protected/"); after != before {
 			t.Fatalf("%s sync-token changed token %q -> %q", operation, before, after)
 		}
 	}
-	st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/protected/", `<d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>Changed</d:displayname><d:sync-token>urn:whitegopher:sync:1:1</d:sync-token></d:prop></d:set></d:propertyupdate>`)
+	st, b, _ = c.req("PROPPATCH", "/dav/calendars/alice/protected/", `<d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>Changed</d:displayname><d:sync-token>tag:msoll.eu,2027:whitegopher:sync:1:1</d:sync-token></d:prop></d:set></d:propertyupdate>`)
 	expect(t, st, 207, b)
 	has(t, b, "403 Forbidden", "424 Failed Dependency", "cannot-modify-protected-property")
 	st, b, _ = c.req("PROPFIND", "/dav/calendars/alice/protected/", `<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:sync-token/></d:prop></d:propfind>`, "Depth", "0")
