@@ -191,10 +191,10 @@ passes.
 - Done when: a new design, compatibility matrix and estimate are approved
   before implementation. Do not pull this scope into phase 1 or claim full
   `VTIMEZONE` support from Windows aliases alone.
-- Current status: **design proposed; approval required before implementation**.
-  The WP9 full-matrix checkpoint stopped at
-  `vtodo-start-duration/start-at-end`, where the VTODO DURATION end boundary is
-  inclusive but the generic overlap path excludes it. Of the 40 matrix
+- Current status: **ON HOLD by explicit user decision. The design was not
+  approved and implementation must not start.** The WP9 full-matrix checkpoint
+  stopped at `vtodo-start-duration/start-at-end`, where the VTODO DURATION end
+  boundary is inclusive but the generic overlap path excludes it. Of the 40 matrix
   profiles, 4 passed, 1 was adaptively skipped, 1 failed, and 34 were not
   reached. The recurrence fixtures also place same-UID masters and overrides
   in separate resources despite RFC 4791 §4.1 and the server's UID uniqueness
@@ -204,7 +204,10 @@ passes.
   estimate](time-handling-phase3.md). The proposal covers embedded observance
   transitions, historical and open-ended rules, no-network `TZURL` handling,
   territory-specific Exchange behavior, strict expansion output, index version
-  3, and a 24-40 engineering-day estimate for the full scope.
+  3, and a 24-40 engineering-day estimate for the full scope. After reviewing
+  the gate, the user selected **Hold WP10**. The proposal is retained for later
+  review only; restarting requires an explicit decision lifting the hold and
+  approving the scope.
 
 ## Not planned
 

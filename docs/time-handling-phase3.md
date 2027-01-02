@@ -1,16 +1,17 @@
 # Phase 3 time handling: embedded zones and the full time-range matrix
 
-**Status: proposal only. Implementation requires explicit approval of this design,
-the compatibility matrix, and the estimate.**
+**Status: ON HOLD by explicit user decision. The design was not approved and no
+WP10 implementation has started.**
 
-This is the WP10 design gate required by [roadmap.md](roadmap.md). It does not
-record implemented behavior. WP1-WP9 behavior remains as described in
-[time-handling.md](time-handling.md), and WP8 real-client testing remains
-unrun.
+This document records the proposal presented at the WP10 design gate required
+by [roadmap.md](roadmap.md) and the subsequent decision to hold the work. It
+does not record implemented behavior or authorization to implement. WP1-WP9
+behavior remains as described in [time-handling.md](time-handling.md), and WP8
+real-client testing remains unrun.
 
-## 1. Recommendation
+## 1. Proposal recommendation (not approved)
 
-Approve two related but separately reviewable work streams:
+The proposal recommended two related but separately reviewable work streams:
 
 1. **General embedded `VTIMEZONE` evaluation.** Interpret the observances in
    the supplied component instead of identifying a zone only by its TZID.
@@ -407,17 +408,16 @@ support is not included and would require a new design and estimate.
 - Keep every WP8 real-client row **Not run** unless separately executed with
   exact client/OS versions and evidence.
 
-## 10. Approval requested
+## 10. Decision record: hold
 
-Approval should explicitly cover:
+At the design gate, the user explicitly selected **Hold WP10**. No full,
+zones-only, or matrix-only scope was approved. Implementation is on hold and
+must not start. The proposal, compatibility matrix, and estimates are retained
+for possible later review; they are not authorization to implement.
 
-1. the internal lazy-transition zone engine and bounded fail-open behavior;
-2. no `TZURL` fetching and no new dependency;
-3. embedded-definition precedence over IANA/Windows names;
-4. strict expansion output changes described above;
-5. preserving same-resource UID uniqueness and requiring the external fixture
-   correction rather than cross-resource recurrence support;
-6. index version 3 and the client-visible consequences;
-7. the selected scope and ranged estimate in section 8.
-
-Until that approval is recorded, WP10 implementation has not started.
+Restarting WP10 requires an explicit user decision that lifts the hold and
+approves the design, compatibility matrix, estimate, and scope. That review
+must include the internal lazy-transition engine, no-network `TZURL` policy,
+embedded-definition precedence, strict expansion changes, same-resource UID
+uniqueness and the external fixture conflict, index version 3, and the
+client-visible consequences described above.
