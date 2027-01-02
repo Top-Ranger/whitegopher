@@ -262,6 +262,9 @@ func validRecurrenceIDs(cal *ical.Calendar, main []*ical.Component) bool {
 		if start == nil || dateTimeForm(start) != dateTimeForm(rid) {
 			return false
 		}
+		if master.Props.Get(ical.PropRecurrenceRule) == nil && master.Props.Get(ical.PropRecurrenceDates) == nil {
+			continue
+		}
 		validation, ok := masters[master]
 		if !ok {
 			validation = newRecurrenceValidationMaster(cal, master)

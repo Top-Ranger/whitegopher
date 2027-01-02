@@ -340,7 +340,7 @@ func TestCalendarRecurrenceIDWithoutRule(t *testing.T) {
 		want   string
 	}{
 		{"single matching", string(ev("")), "20260301T100000Z", ""},
-		{"single different", string(ev("")), "20260302T100000Z", "<C:valid-calendar-data/>"},
+		{"single different accepted", string(ev("")), "20260302T100000Z", ""},
 		{"rdate matching", string(ev("RDATE:20260302T100000Z\r\n")), "20260302T100000Z", ""},
 		{"rdate different", string(ev("RDATE:20260302T100000Z\r\n")), "20260303T100000Z", "<C:valid-calendar-data/>"},
 	} {
@@ -348,6 +348,30 @@ func TestCalendarRecurrenceIDWithoutRule(t *testing.T) {
 			body := strings.Replace(test.master, "END:VCALENDAR",
 				"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:"+test.rid+"\r\nDTSTART:20260305T150000Z\r\nDTEND:20260305T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
 			if _, bad := Calendar([]byte(body), []string{"VEVENT"}); bad != test.want {
+				t.Fatalf("Calendar() error = %q, want %q", bad, test.want)
+			}
+		})
+	}
+}
+
+func TestCalendarSchedulingOverrideWithoutRecurrenceRule(t *testing.T) {
+	body := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldavtest//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:strict-source\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260202T090000Z\r\nDTEND:20260202T100000Z\r\n" +
+		"ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test\r\nATTENDEE;SCHEDULE-AGENT=SERVER:mailto:alice@example.test\r\nSUMMARY:Master\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:strict-source\r\nRECURRENCE-ID:20260203T090000Z\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260203T090000Z\r\nDTEND:20260203T100000Z\r\n" +
+		"ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test\r\nATTENDEE;SCHEDULE-AGENT=SERVER:mailto:alice@example.test\r\nSUMMARY:Override\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	for _, test := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"consistent source accepted", body, ""},
+		{"different organizer", strings.Replace(body, "ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test", "ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:other@example.test", 1), "<C:same-organizer-in-all-components/>"},
+		{"inconsistent organizer agent", strings.Replace(body, "ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:bob@example.test", "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:bob@example.test", 1), "<C:valid-calendar-data/>"},
+		{"inconsistent attendee agent", strings.Replace(body, "ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:alice@example.test", "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:alice@example.test", 1), "<C:valid-calendar-data/>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, bad := Calendar([]byte(test.body), []string{"VEVENT"}); bad != test.want {
 				t.Fatalf("Calendar() error = %q, want %q", bad, test.want)
 			}
 		})
