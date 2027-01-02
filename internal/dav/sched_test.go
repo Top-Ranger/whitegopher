@@ -358,6 +358,26 @@ func TestSchedulingDiscovery(t *testing.T) {
 	has(t, body, "<C:opaque/>", "<C:free-busy-query/>")
 }
 
+func TestCalendarUserAddressSetAbsoluteURI(t *testing.T) {
+	st := storetest.New(t)
+	// A user without an email address: the principal path is the only address.
+	if _, err := st.CreateUser(store.User{Username: "alice", DigestHA1: auth.HA1("alice", "R", "alicepw")}); err != nil {
+		t.Fatal(err)
+	}
+	svc := sched.New(st, "/dav", nil)
+	svc.BaseURL = "https://cal.example.com"
+	s := &dav.Server{Store: st, Auth: &auth.Authenticator{Store: st, Realm: "R"}, BasePath: "/dav", BaseURL: "https://cal.example.com", Sched: svc}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	w := who{t, ts.URL, "alice", "alicepw"}
+
+	stCode, body, _ := w.req("PROPFIND", "/dav/principals/alice/", `<propfind xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><prop><c:calendar-user-address-set/></prop></propfind>`, "Depth", "0")
+	expect(t, stCode, 207, body)
+	// RFC 5545 3.3.3 / RFC 6638 4.1: CAL-ADDRESS values must be absolute URIs.
+	has(t, body, "<D:href>https://cal.example.com/dav/principals/alice/</D:href>")
+	lacks(t, body, "<D:href>/dav/principals/alice/</D:href>")
+}
+
 // fakeSMTP is a minimal SMTP server collecting the messages it receives.
 type fakeSMTP struct {
 	ln   net.Listener

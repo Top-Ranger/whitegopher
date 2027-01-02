@@ -64,6 +64,7 @@ func (s *Server) quotaFor(u store.User) int64 {
 func (s *Server) initDefaults() {
 	if s.Sched == nil {
 		s.Sched = sched.New(s.Store, s.BasePath, nil)
+		s.Sched.BaseURL = s.BaseURL
 	}
 	s.publicLimiter = netx.NewLimiter(30, 15*time.Minute)
 	if s.Sharing == nil {

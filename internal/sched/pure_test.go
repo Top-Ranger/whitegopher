@@ -396,3 +396,47 @@ func TestCancelCalendarDistinguishesWholeEventAndUninvite(t *testing.T) {
 		}
 	}
 }
+
+func TestAddresses(t *testing.T) {
+	u := store.User{Username: "alice", Email: "alice@example.com"}
+	noEmail := store.User{Username: "bob"}
+
+	rel := &Service{BasePath: "/dav"}
+	got := rel.Addresses(u)
+	if len(got) != 2 || got[0] != "mailto:alice@example.com" || got[1] != "/dav/principals/alice/" {
+		t.Errorf("relative addresses = %v", got)
+	}
+	got = rel.Addresses(noEmail)
+	if len(got) != 1 || got[0] != "/dav/principals/bob/" {
+		t.Errorf("relative addresses without email = %v", got)
+	}
+
+	abs := &Service{BasePath: "/dav", BaseURL: "https://cal.example.com"}
+	got = abs.Addresses(u)
+	if len(got) != 2 || got[0] != "mailto:alice@example.com" || got[1] != "https://cal.example.com/dav/principals/alice/" {
+		t.Errorf("absolute addresses = %v", got)
+	}
+	got = abs.Addresses(noEmail)
+	if len(got) != 1 || got[0] != "https://cal.example.com/dav/principals/bob/" {
+		t.Errorf("absolute addresses without email = %v", got)
+	}
+
+	// A trailing slash on BaseURL must not produce a double slash.
+	trailing := &Service{BasePath: "/dav", BaseURL: "https://cal.example.com/"}
+	got = trailing.Addresses(noEmail)
+	if len(got) != 1 || got[0] != "https://cal.example.com/dav/principals/bob/" {
+		t.Errorf("addresses with trailing-slash BaseURL = %v", got)
+	}
+
+	// pathOf must extract the path from an absolute address so that isUser
+	// and lookup keep working regardless of BaseURL.
+	if p := pathOf("https://cal.example.com/dav/principals/alice/"); p != "/dav/principals/alice/" {
+		t.Errorf("pathOf(absolute) = %q", p)
+	}
+	if !abs.isUser("https://cal.example.com/dav/principals/alice/", u) {
+		t.Error("isUser rejected absolute principal URL")
+	}
+	if !rel.isUser("/dav/principals/alice/", u) {
+		t.Error("isUser rejected relative principal path")
+	}
+}

@@ -44,6 +44,7 @@ func Run(cfg config.Config, st *store.Store, version string) error {
 	}
 	shares := &sharing.Service{Store: st, BasePath: basePath, RequireAccept: cfg.Sharing.RequireAccept}
 	schedSvc := sched.New(st, basePath, mailer)
+	schedSvc.BaseURL = cfg.Admin.BaseURL
 	schedSvc.HideAttendeesDefault, schedSvc.HideAttendeesForce = cfg.Scheduling.HideAttendees, cfg.Scheduling.ForceHideAttendees
 	if n := cfg.Scheduling.MaxEmailsPerHour; n > 0 {
 		schedSvc.MailLimit = netx.NewLimiter(n, time.Hour)

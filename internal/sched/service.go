@@ -25,6 +25,11 @@ type Service struct {
 	Store *store.Store
 	// BasePath is the DAV URL prefix, e.g. "/dav".
 	BasePath string
+	// BaseURL is the public origin of the server, e.g.
+	// "https://cal.example.com". When set, calendar user addresses returned
+	// by Addresses are absolute URIs (RFC 5545 3.3.3); empty means relative
+	// paths are returned.
+	BaseURL string
 	// Mail delivers iMIP messages to addresses without a local account; nil
 	// disables email delivery.
 	Mail Mailer
@@ -163,7 +168,11 @@ func (s *Service) Addresses(u store.User) []string {
 	if u.Email != "" {
 		out = append(out, "mailto:"+u.Email)
 	}
-	return append(out, s.principalPath(u.Username))
+	path := s.principalPath(u.Username)
+	if s.BaseURL != "" {
+		path = strings.TrimRight(s.BaseURL, "/") + path
+	}
+	return append(out, path)
 }
 
 // pathOf extracts the path of an http(s) calendar address, or "".

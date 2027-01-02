@@ -35,6 +35,7 @@ func imipReceive(cfg config.Config, st *store.Store, args []string) error {
 		in = f
 	}
 	svc := sched.New(st, strings.TrimRight(cfg.BasePath, "/"), nil)
+	svc.BaseURL = cfg.Admin.BaseURL
 	res, err := svc.ReceiveMail(io.LimitReader(in, 8<<20), cfg.Scheduling.IMIPRequireAuth && !*insecure)
 	switch {
 	case errors.Is(err, sched.ErrNotITIP):
