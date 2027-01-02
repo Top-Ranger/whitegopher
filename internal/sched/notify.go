@@ -128,6 +128,8 @@ func whenText(c *ical.Component, evaluators ...*icaltime.Evaluator) string {
 	}
 	start := instance.Start
 	end := instance.End
+	startNaive := instance.StartWall.Naive()
+	endNaive := instance.EndWall.Naive()
 	hasEnd := end.After(start) && (startWall.Form == icaltime.FormDate || c.Props.Get(ical.PropDateTimeEnd) != nil || c.Props.Get(ical.PropDue) != nil || c.Props.Get(ical.PropDuration) != nil)
 	const dayFmt = "Monday, 2 January 2006"
 	if startWall.Form == icaltime.FormDate {
@@ -141,17 +143,18 @@ func whenText(c *ical.Component, evaluators ...*icaltime.Evaluator) string {
 		}
 		return out
 	}
-	out := start.Format(dayFmt + ", 15:04")
+	out := startNaive.Format(dayFmt + ", 15:04")
 	if hasEnd {
-		end = end.In(start.Location())
-		if end.Format("2006-01-02") == start.Format("2006-01-02") {
-			out += "–" + end.Format("15:04")
+		if endNaive.Format("2006-01-02") == startNaive.Format("2006-01-02") {
+			out += "–" + endNaive.Format("15:04")
 		} else {
-			out += " – " + end.Format(dayFmt+", 15:04")
+			out += " – " + endNaive.Format(dayFmt+", 15:04")
 		}
 	}
 	if sp.Params.Get(ical.ParamTimezoneID) != "" || strings.HasSuffix(sp.Value, "Z") {
-		out += " " + start.Format("MST")
+		if abbr, err := evaluator.ZoneAbbreviation(start, startWall); err == nil && abbr != "" {
+			out += " " + abbr
+		}
 	}
 	if c.Props.Get(ical.PropRecurrenceRule) != nil {
 		out += " (repeats)"

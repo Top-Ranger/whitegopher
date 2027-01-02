@@ -94,7 +94,7 @@ func (b *occurrenceBuilder) add(start ResolvedValue, id RecurrenceID, source *ic
 	if b.window.stop(start.Instant) {
 		return nil
 	}
-	end, err := b.evaluator.endForInstance(start, duration)
+	end, endWall, err := b.evaluator.endForInstanceWithWall(start, duration)
 	if err != nil {
 		return err
 	}
@@ -105,8 +105,8 @@ func (b *occurrenceBuilder) add(start ResolvedValue, id RecurrenceID, source *ic
 		b.instances[id] = Instance{
 			Start:        start.Instant,
 			End:          end,
-			StartWall:    wallFromTime(start.Instant, start.Wall.Form, start.Wall.TZID),
-			EndWall:      wallFromTime(end, start.Wall.Form, start.Wall.TZID),
+			StartWall:    start.Wall,
+			EndWall:      endWall,
 			RecurrenceID: id,
 			Source:       source,
 		}
@@ -275,15 +275,15 @@ func (e *Evaluator) InstanceForStart(master *ical.Component, start WallTime) (In
 	if err != nil {
 		return Instance{}, err
 	}
-	end, err := e.endForInstance(resolved, masterTiming)
+	end, endWall, err := e.endForInstanceWithWall(resolved, masterTiming)
 	if err != nil {
 		return Instance{}, err
 	}
 	return Instance{
 		Start:        resolved.Instant,
 		End:          end,
-		StartWall:    wallFromTime(resolved.Instant, start.Form, start.TZID),
-		EndWall:      wallFromTime(end, start.Form, start.TZID),
+		StartWall:    start,
+		EndWall:      endWall,
 		RecurrenceID: RecurrenceID{Wall: start},
 		Source:       master,
 	}, nil

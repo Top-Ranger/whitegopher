@@ -26,21 +26,24 @@ in [timezone-results.md](client-testing/timezone-results.md).
 
 ## Phase 3: embedded zones first, full matrix after that maybe
 
-**Roadmap scope selected; no WP10 implementation has started.** The real-client
-gate above remains first, and its findings can reorder this plan. The earlier
-blanket hold has been replaced for planning by the narrower scope below; this
-document does not record implemented behavior.
+**Roadmap scope selected; WP10.3 is implemented.** The real-client gate above
+remains first, and its findings can reorder this plan.
 
 ### Next WP10 slice
 
-**WP10.3–WP10.6 plus targeted verification** is the selected next slice, with
-an estimated **15–25 engineering days**:
+**WP10.4–WP10.6 plus targeted verification** is the selected next slice.
+WP10.3 (zone API and observance parser) is implemented: the `Zone` interface,
+observance parser, onset generation, fixed/IANA/embedded adapters,
+embedded-definition precedence, `zone-coverage` status, and occurrence-index
+version 3 are current behavior. All seven recommendation tests in
+`zone_recommendations_test.go` pass.
 
-- **WP10.3:** zone API and observance parser.
+- **WP10.3:** zone API and observance parser. **Done.**
 - **WP10.4:** lazy historical/open-ended transition engine, folds/gaps,
   coverage results, deterministic bounded caches, and adversarial caps.
 - **WP10.5:** query, index/backfill, existing expansion, free/busy, scheduling,
-  and sharing integration; occurrence-index version 3.
+  and sharing integration; occurrence-index version 3 (version bump done in
+  WP10.3; MariaDB backfill evidence remains).
 - **WP10.6:** no-network `TZURL`, territory-divergent Exchange fixtures,
   metrics, and documentation.
 

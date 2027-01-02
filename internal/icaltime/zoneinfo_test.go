@@ -35,8 +35,9 @@ func TestLocationCacheIsPerEvaluator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if instant.Location() != firstLocation || len(first.locations) != 2 {
-		t.Fatal("Windows alias did not reuse the cached IANA target")
+	requireInstant(t, instant, "2026-07-01T16:00:00Z")
+	if len(first.locations) != 2 {
+		t.Fatalf("location cache has %d entries, expected 2 (Windows alias did not reuse the cached IANA target)", len(first.locations))
 	}
 	if _, err := first.loadLocation("Custom/Missing"); StatusOf(err) != StatusUnknownZone {
 		t.Fatalf("missing zone status = %s", StatusOf(err))

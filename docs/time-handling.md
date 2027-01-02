@@ -2,9 +2,14 @@
 
 **Current status:** the shared evaluator described here is implemented in
 filtering, occurrence indexing, expansion, recurrence/period limiting,
-free/busy, and scheduling. Real-client verification remains open. WP10.3-WP10.6
-plus targeted verification is **selected for the roadmap after the real-client
-gate and is not implemented**. The other WP10 packages are **after that maybe**.
+free/busy, and scheduling. **WP10.3 (zone API and observance parser) is
+implemented**: embedded `VTIMEZONE` observances are parsed and evaluated
+through an internal `Zone` interface, embedded definitions take precedence over
+IANA/Windows names, and the occurrence index version is 3. WP10.4 (lazy
+transition engine with deterministic caches), WP10.5 (consumer/index
+integration), and WP10.6 (TZURL/Exchange hardening) remain selected for the
+roadmap. Real-client verification remains open. The other WP10 packages are
+**after that maybe**.
 
 This document describes current behavior and the reasons for the design. It is
 not an implementation roadmap. The selected zones-only slice, deferred matrix
@@ -18,6 +23,8 @@ semantics. It supports:
 
 - UTC, floating, DATE, and TZID-referenced values;
 - query-over-collection-over-UTC fallback for floating and DATE values;
+- embedded `VTIMEZONE` observance evaluation through the `Zone` interface
+  (WP10.3), with precedence over IANA/Windows names;
 - exact fixed-offset embedded `VTIMEZONE` definitions;
 - IANA names loaded only from a vendored ZIP;
 - common Windows/Exchange names through generated CLDR default mappings;
@@ -28,8 +35,8 @@ semantics. It supports:
 |---|---|
 | Leave filtering UTC-only | Supplied query and collection zones would be ignored, producing wrong filtered views and free/busy results. |
 | Floating time + IANA only | Useful, but insufficient for fixed-offset conformance fixtures and common Windows/Exchange identifiers. |
-| **Floating + IANA + fixed-offset zones + Windows aliases** | Covers the common cases with deterministic data, no parser fork or new runtime service, and a static pure-Go build. **This is the current design.** |
-| Interpret every embedded `VTIMEZONE` now | Best eventual interoperability, but requires a separate observance/transition engine. WP10.3-WP10.6 is selected for the roadmap after real-client testing; it is not current behavior. |
+| Floating + IANA + fixed-offset zones + Windows aliases | Covered the common cases before WP10.3; superseded by embedded observance evaluation. |
+| **Floating + IANA + embedded VTIMEZONE observances + Windows aliases** | Embedded definitions are authoritative, custom rules and historical changes are evaluated, and deterministic data keeps a static pure-Go build. **This is the current design (WP10.3).** |
 | Fork or replace `go-ical` and `rrule-go` | Mixes parser migration with timezone semantics and adds maintenance without removing the need for a wall-time adapter. |
 | Add a Windows-mapping module | Adds dependency and data-version risk while retaining CLDR notice and semantic-testing obligations. The generated internal table is smaller and auditable. |
 
@@ -59,22 +66,26 @@ DATE values. It does not authorize reinterpreting explicit UTC or TZID values.
 
 The current order in `internal/icaltime` is:
 
-1. **Exact embedded fixed-offset definition.** One `STANDARD` or `DAYLIGHT`
-   observance, valid floating `DTSTART`, no RRULE/RDATE, and identical known
-   `TZOFFSETFROM` and `TZOFFSETTO`. This wins over an IANA or Windows name even
-   when its offset differs. `-000000` means unknown, not UTC.
+1. **Embedded `VTIMEZONE` definition.** When the object or selected fallback
+   contains a `VTIMEZONE` for the TZID with evaluable observances, its
+   `STANDARD`/`DAYLIGHT` onsets are evaluated through the internal `Zone`
+   interface. This wins over an IANA or Windows name even when the embedded
+   rules differ. The compatibility special case remains: one observance with
+   identical known `TZOFFSETFROM` and `TZOFFSETTO`, no RRULE/RDATE, applies
+   that fixed offset at all supported instants. `-000000` means unknown, not
+   UTC, and does not make a zone evaluable.
 2. **Direct IANA name.** Load only from the vendored ZIP, never from host
-   zoneinfo.
+   zoneinfo. Used only when no evaluable embedded definition exists.
 3. **Embedded IANA hint.** A valid `X-LIC-LOCATION` can select an IANA location
    when the TZID itself is not a direct IANA match.
 4. **Windows alias.** Use the generated CLDR `territory="001"` default mapping,
    then load its IANA target from the vendored ZIP.
 5. **Unknown.** Return a typed unknown-zone result; never substitute UTC.
 
-A non-fixed embedded zone whose name also resolves through steps 2–4 currently
-uses that named location as a **documented approximation**. Its custom
-observances are not interpreted. This is why passing an IANA-named DST fixture
-does not prove arbitrary embedded-zone support.
+An embedded definition that is unsupported, outside its covered interval
+(`zone-coverage`), over a work cap (`limit-exceeded`), or structurally invalid
+(`invalid-value`) returns that typed result. The resolver **never** falls back
+to an IANA/Windows approximation after failed embedded evaluation.
 
 ### 2.3 Support and failure behavior
 
@@ -82,9 +93,12 @@ does not prove arbitrary embedded-zone support.
 |---|---|
 | Supported floating/date fallback | Resolve exactly for the supplied supported zone. |
 | Fixed-offset embedded zone | Exact within the definition above. |
+| Embedded STANDARD/DAYLIGHT observances | Evaluated through the `Zone` interface: DTSTART, RRULE (supported subset), and local RDATE onsets; `onset UTC = local onset - TZOFFSETFROM`. Historical rules, open-ended futures, folds, gaps, and second-resolution offsets are supported. |
 | IANA name | Exact relative to the pinned vendored data. |
 | Windows alias | CLDR default region plus vendored rules; approximate for other territories and some history. |
-| Arbitrary custom DST `VTIMEZONE` | Not implemented; WP10.3-WP10.6 is selected for the roadmap after the real-client gate. A name/hint may still produce the approximation above, otherwise the zone is unknown. |
+| Embedded zone before first onset | Typed `zone-coverage` incomplete result; no offset is invented. |
+| Embedded zone with unsupported RRULE parts | Typed `unsupported` incomplete result (BYSECOND, BYMINUTE, BYHOUR, BYYEARDAY, BYWEEKNO, BYSETPOS). |
+| Embedded zone over work cap | Typed `limit-exceeded` incomplete result. |
 | Unknown, unsupported, cap-limited, or ordinary evaluation failure | Filtering fails open where the current evaluator reports these states; uncertain index bounds remain `NULL`. |
 | Invalid stored payload or query timezone | Use the existing validation preconditions rather than silently reinterpreting the data. |
 
@@ -125,7 +139,7 @@ object writes and background reindexing
 
 | Area | Current responsibility |
 |---|---|
-| `internal/icaltime` | Value forms, zone resolution, wall-time mapping, recurrence, durations, periods, and typed results. It does not import DAV, store, index, or scheduling packages. |
+| `internal/icaltime` | Value forms, the `Zone` interface (offset lookup, candidate offsets, wall-time formatting, abbreviations), zone resolution (embedded observances, fixed, vendored-IANA, hint, Windows), wall-time mapping, recurrence, durations, periods, and typed results. It does not import DAV, store, index, or scheduling packages. |
 | `internal/dav/report.go`, `calfilter.go` | Parse query context, construct evaluators after sharing projection and SQL prefiltering, and apply XML filter logic. |
 | `internal/dav/caldata.go` | Apply expansion and recurrence/FREEBUSY limiting with the same evaluator. |
 | `internal/index`, `internal/store` | Validate objects, compute conservative bounds, version metadata, prefilter candidates, and backfill older rows. |
@@ -292,7 +306,8 @@ complete; see section 8.
 
 ### 6.2 Versions and backfill
 
-`CurrentIndexVersion` is **2**. Every row records the semantics that produced
+`CurrentIndexVersion` is **3** (bumped from 2 in WP10.3 when embedded-zone
+evaluation changed persisted occurrence bounds). Every row records the semantics that produced
 its bounds, including rows whose bounds are `NULL`. Persistence normalization
 does not allow zero, old, or future version metadata to relabel stale bounds as
 current; mismatched writes receive current-version `NULL` bounds.
@@ -377,7 +392,7 @@ implemented. The current code has these explicit boundaries:
 
 | Area | Current code behavior |
 |---|---|
-| Arbitrary embedded zones | Custom STANDARD/DAYLIGHT observance transitions and historical rule sets are not interpreted. Only the fixed-offset definition is exact; named zones can use the approximation in section 2.2. |
+| Arbitrary embedded zones | **Implemented in WP10.3.** STANDARD/DAYLIGHT observance transitions are evaluated through the `Zone` interface with DTSTART, RRULE (supported subset), and RDATE onsets. Embedded definitions take precedence over IANA/Windows names. Lazy transition caches, deterministic bounded caches, and adversarial caps beyond the per-zone onset limit are WP10.4 work. |
 | Component time-range matrix | Generic occurrence-span overlap is used instead of every component-specific RFC 4791 §9.9 predicate. The confirmed `vtodo-start-duration/start-at-end` case fails because the VTODO effective-DUE boundary is inclusive. |
 | Property time ranges | Filters resolve literal properties. Effective DTEND/DUE from DURATION and recurrence-wide effective-property matching are not implemented. |
 | VFREEBUSY component filtering | The filter evaluates FREEBUSY periods. It does not implement the RFC priority for DTSTART+DTEND when both are present. |
@@ -445,9 +460,14 @@ selected observance-transition engine, targeted verification, deferred
 compatibility matrix, work packages, and estimate. The user selected
 **WP10.3-WP10.6 plus targeted verification** for the roadmap after the WP8
 real-client gate. WP10.0, WP10.1, WP10.2, and WP10.7 are **after that maybe**.
-No WP10 implementation has started.
 
-In particular, current code still has index version 2, the expansion behavior in
-section 7.1, and the zone resolution behavior in section 2.2. Starting the
-selected slice still requires completion of the real-client gate; starting any
-deferred package requires a separate scope decision.
+**WP10.3 (zone API and observance parser) is implemented.** The `Zone`
+interface, observance parser, onset generation, fixed/IANA/embedded adapters,
+embedded-definition precedence, `zone-coverage` status, and index version 3 are
+current behavior. WP10.4 (lazy historical/open-ended transition engine with
+deterministic bounded caches and adversarial caps), WP10.5 (consumer/index
+integration and backfill evidence), and WP10.6 (no-network TZURL tests,
+territory-divergent Exchange fixtures, metrics, documentation) remain.
+
+The expansion behavior in section 7.1 is unchanged; strict expansion output
+remains deferred under WP10.2.

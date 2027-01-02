@@ -2,7 +2,6 @@ package icaltime
 
 import (
 	"strconv"
-	"time"
 
 	"github.com/emersion/go-ical"
 )
@@ -10,7 +9,10 @@ import (
 type zoneDefinition struct {
 	tzid     string
 	hint     string
-	location *time.Location
+	zone     Zone   // resolved zone; nil until resolution
+	embedded *embeddedZone // non-nil when VTIMEZONE has evaluable observances
+	fixed    *fixedZoneAdapter // non-nil for the exact fixed-offset special case
+	hasEmbedded bool // true when the VTIMEZONE component had children
 }
 
 func parseZoneDefinition(zone *ical.Component) (*zoneDefinition, error) {
@@ -36,10 +38,50 @@ func parseZoneDefinition(zone *ical.Component) (*zoneDefinition, error) {
 		}
 		definition.hint = hint
 	}
+
+	// Compatibility special case: one observance with identical known
+	// TZOFFSETFROM and TZOFFSETTO, no RRULE/RDATE, applies that offset at all
+	// supported instants. This wins over IANA/Windows names.
 	if offset, ok := fixedZoneOffset(zone); ok {
-		definition.location = time.FixedZone(tzid, offset)
+		definition.fixed = &fixedZoneAdapter{name: tzid, offset: offset}
+		definition.zone = definition.fixed
+		definition.hasEmbedded = true
+		return definition, nil
+	}
+
+	// Determine whether this VTIMEZONE carries evaluable observances. A zone
+	// whose observances all have unknown (-000000) offsets does not define an
+	// evaluable embedded rule set; it falls through to bare-name resolution
+	// and typically resolves as unknown-zone for custom TZIDs.
+	if len(zone.Children) > 0 && zoneHasKnownOffsets(zone) {
+		definition.hasEmbedded = true
+		embedded, err := parseEmbeddedZone(zone, tzid)
+		if err != nil {
+			return nil, err
+		}
+		definition.embedded = embedded
+		definition.zone = embedded
 	}
 	return definition, nil
+}
+
+// zoneHasKnownOffsets reports whether any observance in the zone has a
+// parseable, non-unknown TZOFFSETFROM or TZOFFSETTO. Offsets of -000000 are
+// explicitly unknown per RFC 5545 and do not make a zone evaluable.
+func zoneHasKnownOffsets(zone *ical.Component) bool {
+	for _, child := range zone.Children {
+		if child.Name != ical.CompTimezoneStandard && child.Name != ical.CompTimezoneDaylight {
+			continue
+		}
+		for _, propName := range []string{ical.PropTimezoneOffsetFrom, ical.PropTimezoneOffsetTo} {
+			for _, prop := range child.Props.Values(propName) {
+				if _, ok := parseUTCOffset(prop.Value); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func fixedZoneOffset(zone *ical.Component) (int, bool) {
@@ -100,20 +142,40 @@ func parseUTCOffset(value string) (int, bool) {
 	return offset, true
 }
 
-func (e *Evaluator) resolveTZID(tzid string) (*time.Location, error) {
+// resolveTZID resolves a TZID to a Zone. The resolution order is:
+//
+//  1. Embedded VTIMEZONE definition (wins even for IANA/Windows names).
+//  2. Direct IANA name from the vendored ZIP.
+//  3. Explicit IANA hint (X-LIC-LOCATION).
+//  4. Generated Windows default alias.
+//  5. Typed unknown zone.
+//
+// When an embedded definition exists but is unsupported, outside its covered
+// interval, or over a work cap, resolution returns that incomplete result
+// rather than falling back to a named-zone approximation.
+func (e *Evaluator) resolveTZID(tzid string) (Zone, error) {
 	if definition := e.zones[tzid]; definition != nil {
 		return e.resolveDefinition(definition)
 	}
 	return e.resolveDefinition(&zoneDefinition{tzid: tzid})
 }
 
-func (e *Evaluator) resolveDefinition(definition *zoneDefinition) (*time.Location, error) {
-	if definition.location != nil {
-		return definition.location, nil
+func (e *Evaluator) resolveDefinition(definition *zoneDefinition) (Zone, error) {
+	// Embedded definitions are authoritative. Never substitute a named zone
+	// after failed embedded evaluation.
+	if definition.zone != nil {
+		return definition.zone, nil
 	}
+	if definition.hasEmbedded {
+		return nil, invalidValuef("embedded zone %q could not be evaluated", definition.tzid)
+	}
+
+	// Bare-name resolution: IANA, hint, Windows alias, unknown.
 	location, err := e.loadLocation(definition.tzid)
 	if err == nil {
-		return location, nil
+		adapter := &ianaZoneAdapter{location: location}
+		definition.zone = adapter
+		return adapter, nil
 	}
 	if StatusOf(err) != StatusUnknownZone {
 		return nil, err
@@ -122,7 +184,9 @@ func (e *Evaluator) resolveDefinition(definition *zoneDefinition) (*time.Locatio
 	if definition.hint != "" && definition.hint != definition.tzid {
 		location, err = e.loadLocation(definition.hint)
 		if err == nil {
-			return location, nil
+			adapter := &ianaZoneAdapter{location: location}
+			definition.zone = adapter
+			return adapter, nil
 		}
 		if StatusOf(err) != StatusUnknownZone {
 			return nil, err
@@ -132,7 +196,9 @@ func (e *Evaluator) resolveDefinition(definition *zoneDefinition) (*time.Locatio
 	if target, ok := windowsZoneDefault(definition.tzid); ok {
 		location, err = e.loadLocation(target)
 		if err == nil {
-			return location, nil
+			adapter := &ianaZoneAdapter{location: location}
+			definition.zone = adapter
+			return adapter, nil
 		}
 		if StatusOf(err) != StatusUnknownZone {
 			return nil, err
@@ -140,4 +206,21 @@ func (e *Evaluator) resolveDefinition(definition *zoneDefinition) (*time.Locatio
 		lastErr = err
 	}
 	return nil, &EvalError{Status: StatusUnknownZone, TZID: definition.tzid, Err: lastErr}
+}
+
+// zoneForWall returns the Zone to use for the given wall-time form.
+func (e *Evaluator) zoneForWall(wall WallTime) (Zone, error) {
+	switch wall.Form {
+	case FormUTC:
+		return utcZone{}, nil
+	case FormDate, FormFloating:
+		if e.fallback != nil {
+			return e.resolveDefinition(e.fallback)
+		}
+		return utcZone{}, nil
+	case FormZoned:
+		return e.resolveTZID(wall.TZID)
+	default:
+		return nil, invalidValuef("unsupported value form %d", wall.Form)
+	}
 }
