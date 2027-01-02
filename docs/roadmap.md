@@ -173,7 +173,14 @@ passes.
   A full-matrix checkpoint in the same run reached the remaining WP10
   `vtodo-start-duration/start-at-end` boundary case and failed only
   `19d.26` (640 total, 289 pass, 1 fail, 348 skip, error=2). That profile
-  remains excluded; no full-matrix or real-client pass is claimed.
+  remains excluded; no full-matrix or real-client pass is claimed. The
+  checkpoint's two strict-scheduling ERROR entries were a WP4 regression, not
+  unrelated failures: recurrence-ID validation rejected overrides attached to
+  masters with neither `RRULE` nor `RDATE`. Commit `fa8d0f1` restores the
+  previous acceptance for that form while retaining RRULE/RDATE validation.
+  [CI run 53223672101](https://github.com/Top-Ranger/whitegopher/actions/runs/53223672101)
+  then passed both `19d.13` and `19d.14a`, with 639 total, 291 pass, 0 fail,
+  348 skip, error=0.
 
 **10. Evaluate arbitrary embedded zones and the full time-range matrix (phase 3)**
 

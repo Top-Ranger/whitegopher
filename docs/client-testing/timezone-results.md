@@ -15,13 +15,19 @@ The supported semantics and their limits are defined in
 | Static build, host independence, and targeted race tests | PASS | [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528); the metrics package also passed locally with `go test -race ./internal/obs` |
 | Outlook/Exchange-style `W. Europe Standard Time` fixture | PASS (automated only) | [CI run 53218367528](https://github.com/Top-Ranger/whitegopher/actions/runs/53218367528), `windows-exchange.ics` in `TestClientTimezoneFixtures`; this is not a real Outlook test |
 | WP9 expansion, DST/floating/DATE availability, scheduling and per-user free/busy tests | PASS (automated only) | [CI run 53221822855](https://github.com/Top-Ranger/whitegopher/actions/runs/53221822855), full MariaDB `test` job plus database-free unit tests; no real-client run |
+| `19d.13` organizer consistency and `19d.14a` SCHEDULE-AGENT consistency | PASS (automated only) | [CI run 53223672101](https://github.com/Top-Ranger/whitegopher/actions/runs/53223672101), after the WP4 recurrence-validation regression was fixed in `fa8d0f1`; summary 639 total, 291 pass, 0 fail, 348 skip, error=0 |
 
 `19d.26-time-range-component-matrix` remains excluded. A WP9 checkpoint ran the
 full matrix explicitly in [CI run 53221822855](https://github.com/Top-Ranger/whitegopher/actions/runs/53221822855):
 640 total, 289 pass, 1 fail, 348 skip, error=2. The only failure was the WP10
 `vtodo-start-duration/start-at-end` boundary case; later matrix cases were not
-reached and are not claimed. Arbitrary custom DST-bearing `VTIMEZONE` rules and
-the full time-range matrix remain outside the implemented phases.
+reached and are not claimed. The checkpoint's two strict-scheduling ERROR
+entries were also traced to the WP4 recurrence-validation change, not treated
+as unrelated: `fa8d0f1` accepts overrides on masters with neither `RRULE` nor
+`RDATE` while preserving RRULE/RDATE membership checks. The follow-up run
+linked above passes both scheduling cases with error=0. Arbitrary custom
+DST-bearing `VTIMEZONE` rules and the full time-range matrix remain outside the
+implemented phases.
 
 ## Real-client gate
 

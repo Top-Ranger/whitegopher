@@ -321,7 +321,10 @@ COUNT and UNTIL are removed from the `rrule-go` options and enforced by the
 shared evaluator. EXDATE is applied after COUNT, while RDATE remains independent
 of COUNT. Date-list parsing and override collection share the same work cap.
 Overrides are applied after EXDATE; orphan overrides remain independent
-instances, consistent with the server's existing acceptance behavior.
+instances, consistent with the server's existing acceptance behavior. A master
+with neither `RRULE` nor `RDATE` does not constrain an attached override's
+recurrence ID, matching the previous scheduling behavior and caldavtest's valid
+source fixtures. RRULE and RDATE membership checks remain enforced.
 
 `RDATE` PERIOD values and `RANGE=THISANDFUTURE` return `StatusUnsupported`
 before expansion. They never silently receive approximate behavior or an
@@ -713,6 +716,10 @@ solution.
   their previous results, but the matrix failed at
   `vtodo-start-duration/start-at-end` (640 total, 289 pass, 1 fail, 348 skip,
   error=2). This is recorded as WP10 evidence, not a WP9 or full-matrix pass.
+  The checkpoint's two strict-scheduling ERROR entries were subsequently
+  identified as a WP4 recurrence-validation regression and fixed in `fa8d0f1`;
+  [CI run 53223672101](https://github.com/Top-Ranger/whitegopher/actions/runs/53223672101)
+  passes `19d.13` and `19d.14a` with error=0.
 - `docs/client-testing/fixtures/` and `docs/client-testing.md` include floating
   agenda/day queries, all-day boundaries, Berlin/New York DST series, and an
   Outlook/Exchange-style Windows zone. Exact real-client and OS versions and
