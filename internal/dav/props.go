@@ -259,8 +259,12 @@ func (s *Server) sharingProps(u store.User, c store.Collection, p map[xml.Name]s
 	if name == "" {
 		name = owner.Username
 	}
+	organizer := s.principalHref(owner.Username)
+	if addresses := s.sched().Addresses(owner); len(addresses) != 0 {
+		organizer = addresses[0]
+	}
 	var b strings.Builder
-	b.WriteString("<S:organizer><D:href>" + esc(s.principalHref(owner.Username)) + "</D:href><S:common-name>" + esc(name) + "</S:common-name></S:organizer>")
+	b.WriteString("<S:organizer><D:href>" + esc(organizer) + "</D:href><S:common-name>" + esc(name) + "</S:common-name></S:organizer>")
 	for _, sh := range sharees {
 		addr := s.principalHref(sh.Username)
 		if sh.Email != "" {
