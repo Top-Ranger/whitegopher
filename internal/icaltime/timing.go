@@ -211,37 +211,73 @@ func parseDurationClock(value string) (time.Duration, error) {
 }
 
 func (e *Evaluator) endForInstance(start ResolvedValue, duration timing) (time.Time, error) {
+	end, _, err := e.endForInstanceWithWall(start, duration)
+	return end, err
+}
+
+// endForInstanceWithWall computes the end instant and the corresponding local
+// wall time for an occurrence. The wall time preserves the start's value form
+// and TZID so output formatting does not depend on the instant's location.
+func (e *Evaluator) endForInstanceWithWall(start ResolvedValue, duration timing) (time.Time, WallTime, error) {
 	end := start.Instant
+	endWall := start.Wall
 	switch duration.kind {
 	case timingZero:
-		return end, nil
+		return end, endWall, nil
 	case timingExact:
 		end = end.Add(duration.exact)
+		w, err := e.wallForInstant(end, start.Wall.Form, start.Wall.TZID)
+		if err != nil {
+			return time.Time{}, WallTime{}, err
+		}
+		endWall = w
 	case timingNominal:
 		if duration.days != 0 {
-			endWall := start.Wall.AddDate(0, 0, duration.days)
+			endWall = start.Wall.AddDate(0, 0, duration.days)
 			value, err := e.resolveWall(endWall, GapUsePreTransitionOffset)
 			if err != nil {
-				return time.Time{}, err
+				return time.Time{}, WallTime{}, err
 			}
 			end = value.Instant
 		}
-		end = end.Add(duration.clock)
+		if duration.clock != 0 {
+			end = end.Add(duration.clock)
+			w, err := e.wallForInstant(end, start.Wall.Form, start.Wall.TZID)
+			if err != nil {
+				return time.Time{}, WallTime{}, err
+			}
+			endWall = w
+		}
 	case timingDate:
-		endWall := start.Wall.AddDate(0, 0, duration.days)
+		endWall = start.Wall.AddDate(0, 0, duration.days)
 		value, err := e.resolveWall(endWall, GapUsePreTransitionOffset)
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}, WallTime{}, err
 		}
 		end = value.Instant
 	default:
-		return time.Time{}, invalidValuef("unknown duration kind %d", duration.kind)
+		return time.Time{}, WallTime{}, invalidValuef("unknown duration kind %d", duration.kind)
 	}
 	if end.Year() < 0 || end.Year() > 9999 {
-		return time.Time{}, invalidValuef("component end is outside the supported year range")
+		return time.Time{}, WallTime{}, invalidValuef("component end is outside the supported year range")
 	}
 	if !end.After(start.Instant) {
-		return time.Time{}, invalidValuef("component end must be after its start")
+		return time.Time{}, WallTime{}, invalidValuef("component end must be after its start")
 	}
-	return end, nil
+	return end, endWall, nil
+}
+
+// wallForInstant converts a UTC instant back to a local wall time in the zone
+// selected by the given form and TZID, preserving that form and TZID in the
+// result.
+func (e *Evaluator) wallForInstant(instant time.Time, form ValueForm, tzid string) (WallTime, error) {
+	zone, err := e.zoneForWall(WallTime{Form: form, TZID: tzid})
+	if err != nil {
+		return WallTime{}, err
+	}
+	w, err := zone.WallAt(instant)
+	if err != nil {
+		return WallTime{}, err
+	}
+	return wallFromTime(w.Naive(), form, tzid), nil
 }

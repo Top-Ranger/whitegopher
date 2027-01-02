@@ -6,7 +6,7 @@ import (
 	"github.com/emersion/go-ical"
 )
 
-const CurrentIndexVersion = 2
+const CurrentIndexVersion = 3
 
 type ZoneSource uint8
 
@@ -133,25 +133,23 @@ func (e *Evaluator) DateSpan(startProp, endProp *ical.Prop) (Span, error) {
 }
 
 func (e *Evaluator) resolveWall(wall WallTime, gap GapPolicy) (ResolvedValue, error) {
-	location := time.UTC
-	var err error
-	switch wall.Form {
-	case FormUTC:
-	case FormDate, FormFloating:
-		if e.fallback != nil {
-			location, err = e.resolveDefinition(e.fallback)
-		}
-	case FormZoned:
-		location, err = e.resolveTZID(wall.TZID)
-	default:
-		return ResolvedValue{}, invalidValuef("unsupported value form %d", wall.Form)
-	}
+	zone, err := e.zoneForWall(wall)
 	if err != nil {
 		return ResolvedValue{}, err
 	}
-	instant, err := ResolveWall(wall, location, gap)
+	instant, err := resolveWallWithZone(wall, zone, gap)
 	if err != nil {
 		return ResolvedValue{}, err
 	}
 	return ResolvedValue{Wall: wall, Instant: instant}, nil
+}
+
+// ZoneAbbreviation returns the zone abbreviation in effect at the given
+// instant for the zone selected by the wall time's form and TZID.
+func (e *Evaluator) ZoneAbbreviation(instant time.Time, wall WallTime) (string, error) {
+	zone, err := e.zoneForWall(wall)
+	if err != nil {
+		return "", err
+	}
+	return zone.AbbreviationAt(instant)
 }

@@ -3,6 +3,7 @@ package icaltime
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 type Status string
@@ -13,6 +14,7 @@ const (
 	StatusUnknownZone   Status = "unknown-zone"
 	StatusUnsupported   Status = "unsupported"
 	StatusLimitExceeded Status = "limit-exceeded"
+	StatusZoneCoverage  Status = "zone-coverage"
 	StatusError         Status = "error"
 )
 
@@ -68,4 +70,12 @@ func invalidValuef(format string, args ...any) *EvalError {
 
 func unknownZonef(tzid, format string, args ...any) *EvalError {
 	return &EvalError{Status: StatusUnknownZone, TZID: tzid, Err: fmt.Errorf(format, args...)}
+}
+
+func errZoneCoverage(tzid string, instant time.Time) error {
+	return fmt.Errorf("zone %q does not define an offset at %s", tzid, instant.Format(time.RFC3339))
+}
+
+func errNonexistentWallTime(wall WallTime) error {
+	return fmt.Errorf("%w: %s", ErrNonexistentWallTime, wall.String())
 }
